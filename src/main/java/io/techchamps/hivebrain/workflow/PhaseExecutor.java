@@ -434,6 +434,11 @@ public class PhaseExecutor {
                 default -> flow.publish(type, job.run().id(), job.step().id(), data);
             }
         };
+        // Wat Hivebrain de agent meegeeft, zodat de visualisatie de opdracht en de feedback kan tonen.
+        runs.addEvent(job.run().id(), job.step().id(), "agent.prompt", mapper.createObjectNode()
+                .put("phase", phase.name()).put("agent", phase.agent()).put("attempt", job.step().attempt())
+                .put("iteration", iteration).put("task", cap(task)).put("feedback", feedback == null ? null : cap(feedback))
+                .put("knowledgeItems", hits.size()).put("prompt", cap(prompt)), 0, 0, BigDecimal.ZERO);
         live.onEvent("agent.started", mapper.createObjectNode().put("requestedModel", choice.model())
                 .put("modelTier", choice.tier()).put("modelReason", choice.reason()).put("workDir", job.home().toString()));
         AgentResult result = agent.run(new AgentRequest(job.dir(), skills.load(phase.skill()), prompt,
@@ -444,12 +449,21 @@ public class PhaseExecutor {
         if (result.model() != null) {
             payload.put("model", result.model());
         }
+        if (result.output() != null && !result.output().isBlank()) {
+            payload.put("output", cap(result.output()));   // wat de agent aan Hivebrain teruggeeft
+        }
         if (result.error() != null) {
             payload.put("error", result.error());
         }
         runs.addEvent(job.run().id(), job.step().id(), "agent.call", payload,
                 (int) result.inputTokens(), (int) result.outputTokens(), BigDecimal.valueOf(result.costUsd()));
         return result;
+    }
+
+    private static final int MAX_TEXT = 20_000;
+
+    private static String cap(String text) {
+        return text.length() <= MAX_TEXT ? text : text.substring(0, MAX_TEXT) + "\n... (ingekort, " + text.length() + " tekens)";
     }
 
     private String task(Phase phase, Job job) {
