@@ -3,6 +3,72 @@
 Orchestrator voor een swarm van agents die samen software bouwen en testen, en die kennis opbouwt uit elke run.
 Het functioneel ontwerp staat in Claude Docs (Functioneel ontwerp: Agent Orchestrator).
 
+## Snelstart
+
+**Nodig:** Java 21+, Maven, Docker, git, en de [Claude Code](https://claude.com/claude-code) CLI waarin je bent ingelogd
+(`claude` werkt in je terminal). De agents draaien via jouw Claude-account en kosten dus tokens. De pijplijn is nu
+gericht op Maven/Java-repositories.
+
+**1. Hivebrain starten (eenmalig per sessie, in een eigen terminal laten staan)**
+
+```bash
+git clone https://github.com/arjanassink1978/hivebrain && cd hivebrain
+docker compose up -d --wait     # lokaal brein: Postgres met pgvector op localhost:5433
+mvn spring-boot:run             # MCP-server op http://127.0.0.1:8080/mcp
+```
+
+De eerste start downloadt een embedding-model (circa 135 MB). Werk je met een gedeeld brein van het team, zet dan eerst
+de omgevingsvariabelen uit het kopje "Starten" en sla `docker compose` over.
+
+**2. Je AI-client koppelen (eenmalig)**
+
+- Claude Code: `claude mcp add --transport http --scope user hivebrain http://127.0.0.1:8080/mcp`
+  (`--scope user` maakt hem beschikbaar in al je repositories). Controleer met `claude mcp list`.
+- Copilot: kopieer `integrations/copilot/mcp.json` naar `.vscode/mcp.json` van je repository.
+- Optioneel: `integrations/claude-code/hivebrain.md` als skill in `.claude/skills/hivebrain/SKILL.md`, of
+  `integrations/copilot/copilot-instructions.md` in `.github/copilot-instructions.md`, voor een vaste werkwijze.
+
+**3. Een project aanmaken (eenmalig per team, daarna deelt iedereen het via het brein)**
+
+Open Claude Code in een van je repositories en zeg bijvoorbeeld: *"Maak een Hivebrain-project 'webshop' met deze
+repository als 'webshop-api'; gebruik de remote-URL van origin."* Een project is een groep repositories; daarna
+herkent Hivebrain elke kloon van die repository aan zijn git-remote.
+
+**4. Een feature bouwen**
+
+Ga in de kloon van de repository staan, start Claude Code en praat gewoon:
+
+1. *"Bouw een feature: gratis verzending vanaf 50 euro."* De orchestrator maakt een run met een branch
+   (`hivebrain/<id>-<titel>`) en laat de designer een ontwerp maken.
+2. *"Hoe staat het ervoor?"* toont de status. Een fase draait op de achtergrond en kan enkele minuten duren.
+3. *"Laat het ontwerp zien."* Daarna: *"Ziet er goed uit, ga door"* (goedkeuren) of *"Afkeuren, want we hebben ook
+   een gratis-verzendingsgrens per land nodig"* (de reden gaat mee als feedback naar de volgende poging).
+4. Elke goedkeuring start de volgende fase: code, unit tests, componenttests, API-flow tests, mutation testing.
+   Elke fase heeft een gate (bijvoorbeeld: compileert, tests slagen, coverage en mutation score minimaal 80%). Haalt hij
+   die niet, dan volgt automatisch een nieuwe poging; na 3 pogingen stopt de run en beslis jij.
+5. Is de laatste fase goedgekeurd, dan is de run voltooid en staat al het werk als commits op de runbranch.
+
+**Een collega neemt het over:** hij opent dezelfde repository, vraagt *"Wat staat er open?"* en zegt *"Ga verder met
+de volgende fase"*. De run staat in het brein; de code haalt hij op via de branch (zie hieronder).
+
+**Wat Hivebrain op jouw machine doet:** de runbranch uitchecken (weigert bij niet-gecommitte wijzigingen), `claude -p`
+aanroepen om in de kloon te werken, Maven/JaCoCo/PIT draaien en per fase committen. Er wordt **niets gepusht** tenzij
+je `hivebrain.workflow.push-on-approve=true` zet; push zelf wanneer je de branch wilt delen. Pas het model of de kosten
+aan met `hivebrain.workflow.model` en `hivebrain.workflow.max-budget-usd`.
+
+**Als er iets misgaat**
+
+| Melding of situatie | Wat te doen |
+|---|---|
+| "hoort bij geen enkel project" | Maak het project aan (stap 3) met de remote-URL van deze repository |
+| "niet-gecommitte wijzigingen" | Commit of stash je wijzigingen en probeer opnieuw |
+| Fase blijft op BUSY staan (laptop dichtgeklapt, Hivebrain herstart) | *"Laat die fase los"* (`abandon`), daarna opnieuw uitvoeren |
+| Fase mislukt | De samenvatting van de gate staat in de status; laat het opnieuw proberen of keur af met een reden |
+| Run escaleert na 3 pogingen | Beslis zelf: pas de repository aan en probeer opnieuw, of breek de run af (*"breek de run af"*) |
+
+Let op: dit is nog niet getest met een echt taalmodel, alleen met een nep-agent (zie Bekende beperkingen). Probeer het
+eerst op een klein project.
+
 ## Hoe het werkt
 
 Eén team werkt aan meerdere repositories. Elk teamlid draait Hivebrain **lokaal**, naast zijn eigen klonen van die
