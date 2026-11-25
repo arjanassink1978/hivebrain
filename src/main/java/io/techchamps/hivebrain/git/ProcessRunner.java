@@ -20,6 +20,11 @@ public final class ProcessRunner {
     }
 
     public static Result run(Path dir, Duration timeout, String... command) {
+        return run(dir, timeout, null, command);
+    }
+
+    /** Als {@code onLine} is gezet, krijgt die elke regel uitvoer meteen, terwijl het commando nog draait. */
+    public static Result run(Path dir, Duration timeout, java.util.function.Consumer<String> onLine, String... command) {
         try {
             Process process = new ProcessBuilder(List.of(command))
                     .directory(dir.toFile())
@@ -30,7 +35,21 @@ public final class ProcessRunner {
             var reader = new java.util.concurrent.CompletableFuture<String>();
             Thread.startVirtualThread(() -> {
                 try {
-                    reader.complete(new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+                    var all = new StringBuilder();
+                    try (var in = new java.io.BufferedReader(new java.io.InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = in.readLine()) != null) {
+                            all.append(line).append('\n');
+                            if (onLine != null) {
+                                try {
+                                    onLine.accept(line);
+                                } catch (RuntimeException ignored) {
+                                    // een falende luisteraar mag de build niet stoppen
+                                }
+                            }
+                        }
+                    }
+                    reader.complete(all.toString());
                 } catch (IOException e) {
                     reader.completeExceptionally(e);
                 }

@@ -12,8 +12,19 @@ public class MavenRunner {
 
     private final Duration timeout;
 
+    private final ThreadLocal<java.util.function.Consumer<String>> progress = new ThreadLocal<>();
+
     public MavenRunner(Duration timeout) {
         this.timeout = timeout;
+    }
+
+    /** Geeft de uitvoerregels van Maven-aanroepen op deze thread live door, tot {@link #stopListening()}. */
+    public void listen(java.util.function.Consumer<String> onLine) {
+        progress.set(onLine);
+    }
+
+    public void stopListening() {
+        progress.remove();
     }
 
     /** Resultaat van een Maven-aanroep; {@code output} is de staart van de uitvoer. */
@@ -69,7 +80,7 @@ public class MavenRunner {
         command[1] = "-f";
         command[2] = pom;
         System.arraycopy(args, 0, command, 3, args.length);
-        var result = ProcessRunner.run(dir, timeout, command);
+        var result = ProcessRunner.run(dir, timeout, progress.get(), command);
         return new BuildResult(result.ok(), tail(result.output()));
     }
 

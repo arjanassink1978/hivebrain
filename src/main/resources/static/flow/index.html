@@ -187,6 +187,12 @@ function applyEvent(r, ev, live) {
   } else if (t === 'agent.prompt') {
     pushLog(r, { at: ev.at, phase: pl.phase, kind: 'send', task: pl.task || '', feedback: pl.feedback || '', prompt: pl.prompt || '',
       knowledge: pl.knowledgeItems || 0, attempt: pl.attempt, iteration: pl.iteration });
+  } else if (t === 'gate.result') {
+    const g = r.gates && r.gates.get(pl.phase + pl.label); if (g) { g.done = true; r.gates.delete(pl.phase + pl.label); }
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'gate', ok: pl.success, label: pl.label, output: pl.output || '' });
+  } else if (t === 'mutation.iteration') {
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'mutation', it: pl.iteration, score: pl.score, threshold: pl.threshold,
+      detected: pl.detected, total: pl.total, survivors: pl.survivors, list: pl.survivorList || '' });
   } else if (t === 'agent.message') {
     pushLog(r, { at: ev.at, phase: pl.phase, kind: 'message', text: pl.text });
   } else if (t === 'plan.proposed' || t === 'plan.confirmed') {
@@ -243,6 +249,12 @@ function onFlow(m) {
     case 'agent.tool':
       r.pending.set(d.toolId, { at, phase: d.phase, tool: d.tool, detail: d.detail });
       graphTool(r, d); break;
+    case 'gate.started': (r.gates = r.gates || new Map()).set(d.phase + d.label, { at, phase: d.phase, label: d.label, lines: [] }); break;
+    case 'gate.output': {
+      const g = r.gates && r.gates.get(d.phase + d.label);
+      if (g) { g.lines.push(...String(d.lines).split('\n').filter(Boolean)); if (g.lines.length > 12) g.lines = g.lines.slice(-12); }
+      break;
+    }
     case 'run.event':
       applyEvent(r, { id: d.eventId, stepId: m.stepId, type: d.eventType, payload: d.payload, in: d.inputTokens, out: d.outputTokens,
         cost: Number(d.costUsd), at }, true); break;
@@ -519,7 +531,7 @@ function renderLog(force) {
   if (!r) { box.replaceChildren(); return; }
   const items = r.log.filter(e => !selectedPhase || e.phase === selectedPhase);
   const pend = [...r.pending.values()].filter(p => !selectedPhase || p.phase === selectedPhase);
-  const key = r.id + '|' + selectedPhase + '|' + items.length + '|' + pend.length + '|' + expanded.size;
+  const key = r.id + '|' + selectedPhase + '|' + items.length + '|' + pend.length + '|' + expanded.size + '|' + (r.gates ? [...r.gates.values()].map(g => g.label + g.lines.length).join(',') : '');
   if (key === logKey && !force) return;
   logKey = key;
   const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
@@ -547,6 +559,20 @@ function renderLog(force) {
     } else if (e.kind === 'message') {
       const tag = document.createElement('span'); tag.className = 'tag dim'; tag.textContent = 'denkt'; top.append(tag); row.append(top);
       const m = document.createElement('div'); m.className = 'msg'; m.textContent = e.text; row.append(m);
+    } else if (e.kind === 'mutation') {
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.style.color = e.score >= e.threshold ? '#3ddc97' : '#ffb84d'; tag.textContent = 'mutation'; top.append(tag);
+      const h = document.createElement('span'); h.className = 'head';
+      h.textContent = 'iteratie ' + e.it + ': score ' + e.score.toFixed(1) + '% (drempel ' + e.threshold + '%) · ' + e.detected + '/' + e.total + ' gedood · ' + e.survivors + ' overlevers'; top.append(h);
+      row.append(top);
+      if (e.list) { row.classList.add('expandable'); const k = 'mut' + e.at + e.it;
+        if (expanded.has(k)) row.append(textDetail([['overlevende mutanten (gaat naar de agent)', e.list]]));
+        top.onclick = () => { expanded.has(k) ? expanded.delete(k) : expanded.add(k); renderLog(true); }; }
+    } else if (e.kind === 'gate') {
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.style.color = e.ok ? '#3ddc97' : '#ff6b6b'; tag.textContent = 'controle'; top.append(tag);
+      const h = document.createElement('span'); h.className = 'head ' + (e.ok ? 'ok' : 'err'); h.textContent = e.label + (e.ok ? ' · geslaagd' : ' · mislukt'); top.append(h); row.append(top);
+      if (e.output) { row.classList.add('expandable'); const k = 'gate' + e.at + e.label;
+        if (expanded.has(k)) row.append(textDetail([['uitvoer', e.output]]));
+        top.onclick = () => { expanded.has(k) ? expanded.delete(k) : expanded.add(k); renderLog(true); }; }
     } else if (e.kind === 'send') {
       const tag = document.createElement('span'); tag.className = 'tag'; tag.style.color = '#4da3ff'; tag.textContent = 'hivebrain → agent'; top.append(tag);
       const h = document.createElement('span'); h.className = 'head';
@@ -573,6 +599,16 @@ function renderLog(force) {
     }
     box.append(row);
   });
+  for (const g of (r.gates ? [...r.gates.values()] : []).filter(g => !selectedPhase || g.phase === selectedPhase)) {
+    const row = document.createElement('div'); row.className = 'entry pending';
+    const top = document.createElement('div'); top.className = 'top';
+    const tm = document.createElement('time'); tm.textContent = time(g.at);
+    const tag = document.createElement('span'); tag.className = 'tag'; tag.style.color = '#a78bfa'; tag.textContent = 'controle';
+    const h = document.createElement('span'); h.className = 'head'; h.textContent = g.label;
+    top.append(tm, tag, h); row.append(top);
+    if (g.lines.length) row.append(textDetail([['laatste uitvoer', g.lines.join('\n')]]));
+    box.append(row);
+  }
   for (const p of pend) {
     const row = document.createElement('div'); row.className = 'entry pending';
     const top = document.createElement('div'); top.className = 'top';

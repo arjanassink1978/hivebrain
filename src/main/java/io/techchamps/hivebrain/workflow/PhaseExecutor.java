@@ -346,14 +346,14 @@ public class PhaseExecutor {
         double minCoverage = job.project().thresholds().lineCoverage();
         switch (phase) {
             case CODE -> {
-                var build = maven.compile(job.dir());
+                var build = gate(phase, job, "mvn compile", () -> maven.compile(job.dir()), r -> r.success(), r -> r.output());
                 details.put("compiles", build.success());
                 return build.success()
                         ? Outcome.of(true, "Code compileert", details)
                         : Outcome.of(false, "Code compileert niet:\n" + build.output(), details);
             }
             case UNIT -> {
-                var coverage = maven.coverage(job.dir());
+                var coverage = gate(phase, job, "mvn test + JaCoCo", () -> maven.coverage(job.dir()), r -> r.testsPassed(), r -> r.output());
                 details.put("testsPassed", coverage.testsPassed()).put("lineCoverage", coverage.lineCoverage())
                         .put("threshold", minCoverage);
                 if (!coverage.testsPassed()) {
@@ -363,7 +363,7 @@ public class PhaseExecutor {
                 return Outcome.of(ok, String.format("Line coverage %.1f%% (drempel %.0f%%)", coverage.lineCoverage(), minCoverage), details);
             }
             case COMPONENT, API_FLOW -> {
-                var build = maven.test(job.dir());
+                var build = gate(phase, job, "mvn test", () -> maven.test(job.dir()), r -> r.success(), r -> r.output());
                 details.put("testsPassed", build.success());
                 return build.success()
                         ? Outcome.of(true, "Tests slagen", details)
@@ -381,10 +381,16 @@ public class PhaseExecutor {
         MutationReport report = null;
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
             try {
-                report = maven.mutation(job.dir());
+                report = gate(phase, job, "PIT mutation testing (iteratie " + iteration + ")", () -> maven.mutation(job.dir()),
+                        m -> true, m -> String.format("score %.1f%%, %d van %d mutanten gedood", m.score(), m.detected(), m.total()));
             } catch (IllegalStateException e) {
                 return Outcome.of(false, e.getMessage(), details);
             }
+            runs.addEvent(job.run().id(), job.step().id(), "mutation.iteration", mapper.createObjectNode()
+                    .put("phase", phase.name()).put("iteration", iteration).put("score", report.score())
+                    .put("threshold", threshold).put("detected", report.detected()).put("total", report.total())
+                    .put("survivors", report.survivors().size()).put("survivorList", cap(report.survivorsAsText())),
+                    0, 0, BigDecimal.ZERO);
             details.put("iterations", iteration).put("mutationScore", report.score())
                     .put("survivors", report.survivors().size());
             artifacts.add(job.run().id(), job.step().id(), phase.name(), "mutation-report", "mutation-rapport",
@@ -403,13 +409,51 @@ public class PhaseExecutor {
             if (!r.success()) {
                 return failedAgent(r, details);
             }
-            var tests = maven.test(job.dir());
+            var tests = gate(phase, job, "mvn test (na aanpassing)", () -> maven.test(job.dir()), b -> b.success(), b -> b.output());
             if (!tests.success()) {
                 return Outcome.of(false, "Tests falen na de laatste aanpassing:\n" + tests.output(), details);
             }
         }
         return Outcome.of(false, String.format("Mutation score %.1f%% blijft onder de drempel van %.0f%% na %d iteraties",
                 report.score(), threshold, maxIterations), details);
+    }
+
+    /**
+     * Draait een controle (Maven) en laat live zien wat er gebeurt: start, de uitvoerregels (gebundeld per seconde) en
+     * daarna het resultaat, dat ook in de run wordt bewaard.
+     */
+    private <T> T gate(Phase phase, Job job, String label, java.util.function.Supplier<T> action,
+                       java.util.function.Predicate<T> success, java.util.function.Function<T, String> output) {
+        flow.publish("gate.started", job.run().id(), job.step().id(),
+                mapper.createObjectNode().put("phase", phase.name()).put("label", label));
+        StringBuilder pending = new StringBuilder();
+        long[] last = {0};
+        Runnable flush = () -> {
+            if (!pending.isEmpty()) {
+                flow.publish("gate.output", job.run().id(), job.step().id(),
+                        mapper.createObjectNode().put("phase", phase.name()).put("label", label).put("lines", pending.toString()));
+                pending.setLength(0);
+            }
+            last[0] = System.currentTimeMillis();
+        };
+        maven.listen(line -> {
+            if (pending.length() < 4000) {
+                pending.append(line.length() > 300 ? line.substring(0, 300) : line).append('\n');
+            }
+            if (System.currentTimeMillis() - last[0] >= 1000) {
+                flush.run();
+            }
+        });
+        try {
+            T result = action.get();
+            flush.run();
+            runs.addEvent(job.run().id(), job.step().id(), "gate.result", mapper.createObjectNode()
+                    .put("phase", phase.name()).put("label", label).put("success", success.test(result))
+                    .put("output", cap(output.apply(result))), 0, 0, BigDecimal.ZERO);
+            return result;
+        } finally {
+            maven.stopListening();
+        }
     }
 
     private Outcome failedAgent(AgentResult r, ObjectNode details) {
