@@ -8,18 +8,26 @@ import io.techchamps.hivebrain.knowledge.KnowledgeModels.NewKnowledge;
 import io.techchamps.hivebrain.knowledge.KnowledgeModels.Scope;
 import io.techchamps.hivebrain.knowledge.KnowledgeModels.SearchHit;
 import io.techchamps.hivebrain.project.ProjectService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @Service
 public class KnowledgeService {
@@ -71,11 +79,14 @@ public class KnowledgeService {
     private final JdbcClient jdbc;
     private final EmbeddingProvider embeddings;
     private final ProjectService projects;
+    private final int exactSearchThreshold;
 
-    public KnowledgeService(JdbcClient jdbc, EmbeddingProvider embeddings, ProjectService projects) {
+    public KnowledgeService(JdbcClient jdbc, EmbeddingProvider embeddings, ProjectService projects,
+                            @Value("${hivebrain.search.exact-threshold:2000}") int exactSearchThreshold) {
         this.jdbc = jdbc;
         this.embeddings = embeddings;
         this.projects = projects;
+        this.exactSearchThreshold = exactSearchThreshold;
     }
 
     @Transactional
@@ -183,6 +194,12 @@ public class KnowledgeService {
      * Hybride zoeken: vectorzoeken en tekstzoeken worden gecombineerd met reciprocal rank fusion en
      * gewogen met de zekerheid van het item. Je krijgt globale kennis en de kennis van het opgegeven
      * project; zonder project alleen de globale.
+     *
+     * <p>Is de gefilterde verzameling klein (standaard tot 2000 items, de normale situatie voor de kennis van een
+     * project), dan zoekt het vectorzoeken exact: het resultaat is dan gegarandeerd compleet. Daarboven gebruikt het de
+     * HNSW-index, een benadering. Een HNSW-index filtert pas na het ophalen van de dichtstbijzijnde buren, dus bij
+     * een selectief filter staat de iteratieve scan aan zodat de index blijft zoeken; ook dat blijft een benadering
+     * en kan bij een zeer selectief filter items missen.
      */
     @Transactional(readOnly = true)
     public List<SearchHit> search(UUID projectId, String query, String phase, String type, int limit) {
@@ -193,70 +210,111 @@ public class KnowledgeService {
         int candidates = Math.max(k * 4, 20);
         float[] vector = embeddings.embed(query);
 
-        // De filters staan inline in de vector- en tekstquery (geen gematerialiseerde CTE), zodat de planner de
-        // HNSW- en GIN-index kan gebruiken. Een HNSW-index filtert namelijk pas ná het ophalen van de dichtstbijzijnde
-        // buren: zonder iteratieve scan levert een selectief filter te weinig of zelfs geen resultaten op.
-        // Met iterative_scan blijft de index doorzoeken tot er genoeg gefilterde rijen zijn of max_scan_tuples
-        // is bereikt. strict_order houdt de volgorde exact, die we nodig hebben voor de rangschikking.
-        // set_config(..., true) geldt alleen voor deze transactie.
-        jdbc.sql("SELECT set_config('hnsw.iterative_scan', 'strict_order', true), "
-                        + "set_config('hnsw.ef_search', :efSearch, true), "
-                        + "set_config('hnsw.max_scan_tuples', :maxScanTuples, true)")
-                .param("efSearch", String.valueOf(Math.min(1000, Math.max(HNSW_EF_SEARCH, candidates))))
-                .param("maxScanTuples", String.valueOf(HNSW_MAX_SCAN_TUPLES))
-                .query((rs, i) -> rs.getString(1))
-                .single();
+        Map<String, Object> params = new HashMap<>();
+        params.put("project", projectId);
+        params.put("phase", phase);
+        params.put("type", type);
+        params.put("model", embeddings.modelId());
+        params.put("embedding", toVectorLiteral(vector));
+        params.put("candidates", candidates);
 
-        String sql = """
-                WITH vec AS (
+        boolean exact = countVisible(params, exactSearchThreshold + 1) <= exactSearchThreshold;
+        Map<UUID, Integer> vectorRanks = vectorCandidates(params, exact);
+        Map<UUID, Integer> textRanks = textCandidates(params, toOrQuery(query));
+
+        Set<UUID> ids = new HashSet<>(vectorRanks.keySet());
+        ids.addAll(textRanks.keySet());
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, KnowledgeItem> items = jdbc.sql("SELECT " + COLUMNS + " FROM knowledge_items WHERE id IN (:ids)")
+                .param("ids", ids)
+                .query(itemMapper())
+                .list().stream().collect(Collectors.toMap(KnowledgeItem::id, Function.identity()));
+
+        return ids.stream()
+                .filter(items::containsKey)
+                .map(id -> {
+                    Integer vr = vectorRanks.get(id);
+                    Integer tr = textRanks.get(id);
+                    double fused = (vr == null ? 0 : 1.0 / (RRF_K + vr)) + (tr == null ? 0 : 1.0 / (RRF_K + tr));
+                    KnowledgeItem item = items.get(id);
+                    return new SearchHit(item, fused * (0.5 + item.confidence()), vr, tr);
+                })
+                .sorted(Comparator.comparingDouble(SearchHit::score).reversed()
+                        .thenComparing(h -> h.item().createdAt(), Comparator.reverseOrder()))
+                .limit(k)
+                .toList();
+    }
+
+    /** Telt hoeveel items voor dit zoekfilter in aanmerking komen, tot een maximum. */
+    private int countVisible(Map<String, Object> params, int max) {
+        return jdbc.sql("SELECT count(*) FROM (SELECT 1 FROM knowledge_items k WHERE " + VISIBLE_FILTER
+                        + " AND k.embedding_model = :model LIMIT :max) c")
+                .params(params)
+                .param("max", max)
+                .query(Integer.class)
+                .single();
+    }
+
+    /** De dichtstbijzijnde items op vectorafstand, met hun positie (1 = dichtstbij). */
+    private Map<UUID, Integer> vectorCandidates(Map<String, Object> params, boolean exact) {
+        if (exact) {
+            // De HNSW-index is een benadering. Voor een kleine verzameling willen we de exacte uitkomst, dus zetten
+            // we index-scans uit: HNSW is alleen als geordende index-scan bruikbaar, bitmap-scans op de gewone
+            // indexen (project, fase, type) blijven beschikbaar. set_config(..., true) geldt alleen in deze transactie.
+            setLocal("enable_indexscan", "off");
+        } else {
+            setLocal("hnsw.iterative_scan", "strict_order");
+            setLocal("hnsw.ef_search", String.valueOf(Math.min(1000, Math.max(HNSW_EF_SEARCH, (Integer) params.get("candidates")))));
+            setLocal("hnsw.max_scan_tuples", String.valueOf(HNSW_MAX_SCAN_TUPLES));
+        }
+        try {
+            return ranks(jdbc.sql("""
                     SELECT k.id, row_number() OVER (ORDER BY k.embedding <=> CAST(:embedding AS vector)) AS rn
                     FROM knowledge_items k
                     WHERE %s
                       AND k.embedding_model = :model
                     ORDER BY k.embedding <=> CAST(:embedding AS vector)
                     LIMIT :candidates
-                ),
-                fts AS (
-                    SELECT k.id, row_number() OVER (ORDER BY ts_rank_cd(k.search_tsv, q.query) DESC) AS rn
-                    FROM knowledge_items k, websearch_to_tsquery('simple', :text) AS q(query)
-                    WHERE %s
-                      AND k.search_tsv @@ q.query
-                    ORDER BY ts_rank_cd(k.search_tsv, q.query) DESC
-                    LIMIT :candidates
-                )
-                SELECT k.id, k.project_id, k.scope, k.phase, k.type, k.title, k.content,
-                       k.embedding_model, k.confidence, k.usage_count, k.success_count, k.source_run_id,
-                       k.status, k.created_at,
-                       (coalesce(1.0 / (:rrf + vec.rn), 0) + coalesce(1.0 / (:rrf + fts.rn), 0))
-                           * (0.5 + k.confidence) AS score,
-                       vec.rn AS vector_rank, fts.rn AS text_rank
-                FROM knowledge_items k
-                LEFT JOIN vec ON vec.id = k.id
-                LEFT JOIN fts ON fts.id = k.id
-                WHERE vec.id IS NOT NULL OR fts.id IS NOT NULL
-                ORDER BY score DESC, k.created_at DESC
-                LIMIT :limit
-                """.formatted(VISIBLE_FILTER, VISIBLE_FILTER);
+                    """.formatted(VISIBLE_FILTER)).params(params));
+        } finally {
+            if (exact) {
+                setLocal("enable_indexscan", "on");
+            }
+        }
+    }
 
-        RowMapper<KnowledgeItem> items = itemMapper();
-        return jdbc.sql(sql)
-                .param("project", projectId)
-                .param("phase", phase)
-                .param("type", type)
-                .param("embedding", toVectorLiteral(vector))
-                .param("model", embeddings.modelId())
-                .param("text", toOrQuery(query))
-                .param("candidates", candidates)
-                .param("rrf", RRF_K)
-                .param("limit", k)
-                .query((rs, i) -> {
-                    int vectorRank = rs.getInt("vector_rank");
-                    Integer vr = rs.wasNull() ? null : vectorRank;
-                    int textRank = rs.getInt("text_rank");
-                    Integer tr = rs.wasNull() ? null : textRank;
-                    return new SearchHit(items.mapRow(rs, i), rs.getDouble("score"), vr, tr);
-                })
-                .list();
+    /** De beste tekstmatches, met hun positie (1 = beste). Zonder zinvolle woorden is er geen tekstsignaal. */
+    private Map<UUID, Integer> textCandidates(Map<String, Object> params, String orQuery) {
+        if (orQuery.isEmpty()) {
+            return Map.of();
+        }
+        return ranks(jdbc.sql("""
+                SELECT k.id, row_number() OVER (ORDER BY ts_rank_cd(k.search_tsv, q.query) DESC) AS rn
+                FROM knowledge_items k, websearch_to_tsquery('simple', :text) AS q(query)
+                WHERE %s
+                  AND k.search_tsv @@ q.query
+                ORDER BY ts_rank_cd(k.search_tsv, q.query) DESC
+                LIMIT :candidates
+                """.formatted(VISIBLE_FILTER)).params(params).param("text", orQuery));
+    }
+
+    private static Map<UUID, Integer> ranks(JdbcClient.StatementSpec statement) {
+        Map<UUID, Integer> ranks = new LinkedHashMap<>();
+        statement.query((rs, i) -> {
+            ranks.put(rs.getObject("id", UUID.class), rs.getInt("rn"));
+            return null;
+        }).list();
+        return ranks;
+    }
+
+    private void setLocal(String setting, String value) {
+        jdbc.sql("SELECT set_config(:name, :value, true)")
+                .param("name", setting)
+                .param("value", value)
+                .query((rs, i) -> rs.getString(1))
+                .single();
     }
 
     /**

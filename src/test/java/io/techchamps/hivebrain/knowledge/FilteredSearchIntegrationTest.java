@@ -25,9 +25,13 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Gefilterd zoeken bij veel items die niet aan het filter voldoen. Een HNSW-index filtert pas na het ophalen van de
- * dichtstbijzijnde buren; zonder iteratieve scan vinden we dan te weinig. Deze tests laten zien dat dat
- * inderdaad gebeurt, en dat de service het oplost.
+ * Gefilterd zoeken bij veel items die niet aan het filter voldoen.
+ *
+ * <p>Voor een kleine gefilterde verzameling zoekt de service exact en is het resultaat compleet. Daarboven gebruikt
+ * hij de HNSW-index; die is een benadering. Een HNSW-index filtert pas na het ophalen van de dichtstbijzijnde buren,
+ * dus zonder iteratieve scan vind je bij een selectief filter te weinig. Ook mét iteratieve scan kan een zeer
+ * selectief filter (hier 2%) items missen: dat zagen we in CI, waar de willekeurig opgebouwde grafiek anders uitviel
+ * dan lokaal. Daarom beweren de tests voor het HNSW-pad niet dat alles gevonden wordt.
  *
  * <p>De tests draaien in één transactie die terugrolt, zodat de decoys geen sporen achterlaten en de
  * planner-instellingen (SET LOCAL) alleen hier gelden.
@@ -82,7 +86,36 @@ class FilteredSearchIntegrationTest {
     }
 
     @Test
-    void plainIndexScanMissesTheItemsOfTheProjectButIterativeScanFindsThem() {
+    void searchIsCompleteForSmallFilteredSets() {
+        List<SearchHit> hits = knowledge.search(target.id(), QUERY, null, null, 3);
+
+        assertThat(ids(hits)).containsExactlyInAnyOrderElementsOf(targetIds);
+    }
+
+    @Test
+    void phaseAndTypeFiltersAreCompleteToo() {
+        // Nu liggen de decoys in hetzelfde project, en verschillen ze alleen in fase en type.
+        for (int i = 0; i < DECOYS; i++) {
+            add(target, "UNIT", "test-pattern", "Extra mutant " + i,
+                    "Een overlevende mutant bij grenswaarde " + i + " betekent dat de unit test de grens niet controleert");
+        }
+
+        List<SearchHit> code = knowledge.search(target.id(), QUERY, "CODE", "convention", 10);
+
+        assertThat(ids(code)).containsExactlyInAnyOrderElementsOf(targetIds);
+    }
+
+    @Test
+    void exactSearchIsNotFooledByNeighboursOfOtherProjects() {
+        // De buren van de zoekvraag zijn allemaal van het andere project; het doelproject moet toch alles opleveren.
+        List<SearchHit> hits = knowledge.search(target.id(), "overlevende mutant", null, null, 10);
+
+        assertThat(ids(hits)).containsAll(targetIds);
+        assertThat(hits).allSatisfy(h -> assertThat(h.item().projectId()).isEqualTo(target.id()));
+    }
+
+    @Test
+    void plainIndexScanMissesItemsOfTheProjectAndIterativeScanFindsMore() {
         jdbc.sql("SET LOCAL enable_seqscan = off").update();
         String vector = KnowledgeService.toVectorLiteral(embeddings.embed(QUERY));
         String sql = "SELECT id FROM knowledge_items WHERE scope = 'project' AND project_id = :project "
@@ -94,31 +127,21 @@ class FilteredSearchIntegrationTest {
         List<UUID> withIterative = run(sql, vector);
 
         assertThat(withoutIterative).hasSizeLessThan(3);
-        assertThat(withIterative).containsExactlyInAnyOrderElementsOf(targetIds);
+        assertThat(withIterative).hasSizeGreaterThan(withoutIterative.size());
+        assertThat(targetIds).containsAll(withIterative);
     }
 
     @Test
-    void searchStillFillsTheLimitWhenTheNearestNeighboursBelongToOtherProjects() {
+    void approximateSearchOnTheHnswIndexFindsItemsOfTheProjectButMayMissSome() {
+        // Drempel 0: altijd het HNSW-pad.
+        KnowledgeService approximate = new KnowledgeService(jdbc, embeddings, projects, 0);
         jdbc.sql("SET LOCAL enable_seqscan = off").update();
 
-        List<SearchHit> hits = knowledge.search(target.id(), QUERY, null, null, 3);
+        List<SearchHit> hits = approximate.search(target.id(), QUERY, null, null, 3);
 
-        assertThat(ids(hits)).containsExactlyInAnyOrderElementsOf(targetIds);
+        assertThat(hits).isNotEmpty();
+        assertThat(ids(hits)).isSubsetOf(targetIds);
         assertThat(hits).allSatisfy(h -> assertThat(h.vectorRank()).isNotNull());
-    }
-
-    @Test
-    void phaseAndTypeFiltersAlsoWorkWhenTheyAreSelective() {
-        // Nu liggen de decoys in hetzelfde project, en verschillen ze alleen in fase en type.
-        for (int i = 0; i < DECOYS; i++) {
-            add(target, "UNIT", "test-pattern", "Extra mutant " + i,
-                    "Een overlevende mutant bij grenswaarde " + i + " betekent dat de unit test de grens niet controleert");
-        }
-        jdbc.sql("SET LOCAL enable_seqscan = off").update();
-
-        List<SearchHit> code = knowledge.search(target.id(), QUERY, "CODE", "convention", 10);
-
-        assertThat(ids(code)).containsExactlyInAnyOrderElementsOf(targetIds);
     }
 
     @Test
