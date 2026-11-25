@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: hivebrain
+  datasource:
+    url: jdbc:postgresql://localhost:5433/hivebrain
+    username: hivebrain
+    password: hivebrain
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+hivebrain:
+  embedding:
+    provider: onnx
+    # Moet overeenkomen met VECTOR(384) in de database.
+    dimensions: 384
+    # Wordt bij elk kennisitem opgeslagen; wissel je van model, geef het dan een nieuwe id.
+    model-id: paraphrase-multilingual-MiniLM-L12-v2-q8
+    pooling: mean
+    # Bij de eerste start gedownload en hier gecachet.
+    cache-dir: ${user.home}/.hivebrain/models
+    model-url: https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model_quantized.onnx
+    tokenizer-url: https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/tokenizer.json
+    # Zonder internet: wijs naar lokale bestanden, dan wordt er niets gedownload.
+    # model-path: /pad/naar/model.onnx
+    # tokenizer-path: /pad/naar/tokenizer.json
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

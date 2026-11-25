@@ -1,0 +1,146 @@
+package io.techchamps.hivebrain.knowledge;
+
+import io.techchamps.hivebrain.TestcontainersConfig;
+import io.techchamps.hivebrain.embedding.EmbeddingProvider;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.NewKnowledge;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.Scope;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.SearchHit;
+import io.techchamps.hivebrain.team.Team;
+import io.techchamps.hivebrain.team.TeamService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Gefilterd zoeken bij veel items van andere teams. Een HNSW-index filtert pas na het ophalen van de
+ * dichtstbijzijnde buren; zonder iteratieve scan vinden we dan te weinig. Deze tests laten zien dat dat
+ * inderdaad gebeurt, en dat de service het oplost.
+ *
+ * <p>De tests draaien in één transactie die terugrolt, zodat de decoys geen sporen achterlaten en de
+ * planner-instellingen (SET LOCAL) alleen hier gelden.
+ */
+@SpringBootTest
+@Import(TestcontainersConfig.class)
+@Transactional
+class FilteredSearchIntegrationTest {
+
+    /** Meer dan hnsw.ef_search, zodat de buren van de index allemaal decoys zijn. */
+    private static final int DECOYS = 150;
+    private static final String QUERY = "overlevende mutant grenswaarde unit test";
+
+    @Autowired
+    TeamService teams;
+    @Autowired
+    KnowledgeService knowledge;
+    @Autowired
+    EmbeddingProvider embeddings;
+    @Autowired
+    JdbcClient jdbc;
+
+    Team team;
+    Set<UUID> targetIds;
+
+    @BeforeEach
+    void setUp() {
+        team = teams.create("doel-" + UUID.randomUUID());
+        Team other = teams.create("decoy-" + UUID.randomUUID());
+
+        // Veel items van een ander team die inhoudelijk dicht bij de zoekvraag liggen.
+        for (int i = 0; i < DECOYS; i++) {
+            add(other, "UNIT", "test-pattern", "Overlevende mutant " + i,
+                    "Een overlevende mutant bij grenswaarde " + i + " betekent dat de unit test de grens niet controleert");
+        }
+        // Drie items van het doelteam: minder verwant, maar wel degene die gevonden moeten worden.
+        targetIds = Set.of(
+                add(team, "CODE", "convention", "Naamgeving", "Gebruik duidelijke namen voor klassen en methoden").id(),
+                add(team, "CODE", "convention", "Foutafhandeling", "Vertaal domeinexcepties centraal naar problem details").id(),
+                add(team, "CODE", "convention", "Logging", "Log op de grens van het systeem en nooit persoonsgegevens").id());
+        // Bij een grote tabel kiest de planner de vectorindex voor ORDER BY ... LIMIT. Met de weinige rijen van deze
+        // test zou hij een btree-index of een seq scan nemen; die twee btree-indexen droppen we daarom in deze
+        // (terugrollende) transactie, samen met enable_seqscan = off in de tests, zodat alleen HNSW overblijft.
+        jdbc.sql("DROP INDEX idx_knowledge_team_project").update();
+        jdbc.sql("DROP INDEX idx_knowledge_filter").update();
+        jdbc.sql("ANALYZE knowledge_items").update();
+    }
+
+    @Test
+    void plainIndexScanMissesTheItemsOfTheTeamButIterativeScanFindsThem() {
+        jdbc.sql("SET LOCAL enable_seqscan = off").update();
+        String vector = KnowledgeService.toVectorLiteral(embeddings.embed(QUERY));
+        String sql = "SELECT id FROM knowledge_items WHERE team_id = :team AND scope = 'team' "
+                + "AND embedding_model = :model ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 3";
+
+        jdbc.sql("SET LOCAL hnsw.iterative_scan = off").update();
+        List<UUID> withoutIterative = run(sql, vector);
+        jdbc.sql("SET LOCAL hnsw.iterative_scan = strict_order").update();
+        List<UUID> withIterative = run(sql, vector);
+
+        assertThat(withoutIterative).hasSizeLessThan(3);
+        assertThat(withIterative).containsExactlyInAnyOrderElementsOf(targetIds);
+    }
+
+    @Test
+    void searchStillFillsTheLimitWhenTheNearestNeighboursBelongToOtherTeams() {
+        jdbc.sql("SET LOCAL enable_seqscan = off").update();
+
+        List<SearchHit> hits = knowledge.search(team.id(), null, QUERY, null, null, 3);
+
+        assertThat(ids(hits)).containsExactlyInAnyOrderElementsOf(targetIds);
+        assertThat(hits).allSatisfy(h -> assertThat(h.vectorRank()).isNotNull());
+    }
+
+    @Test
+    void phaseAndTypeFiltersAlsoWorkWhenTheyAreSelective() {
+        jdbc.sql("SET LOCAL enable_seqscan = off").update();
+
+        // De decoys hebben fase UNIT, de items van het doelteam fase CODE.
+        List<SearchHit> code = knowledge.search(team.id(), null, QUERY, "CODE", "convention", 10);
+
+        assertThat(ids(code)).containsExactlyInAnyOrderElementsOf(targetIds);
+    }
+
+    @Test
+    void usesTheHnswIndexForTheFilteredVectorQuery() {
+        jdbc.sql("SET LOCAL enable_seqscan = off").update();
+        String vector = KnowledgeService.toVectorLiteral(embeddings.embed(QUERY));
+
+        List<String> plan = jdbc.sql("EXPLAIN SELECT id FROM knowledge_items WHERE team_id = :team "
+                        + "AND scope = 'team' AND embedding_model = :model "
+                        + "ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 3")
+                .param("team", team.id())
+                .param("model", embeddings.modelId())
+                .param("vector", vector)
+                .query((rs, i) -> rs.getString(1))
+                .list();
+
+        assertThat(String.join("\n", plan)).contains("idx_knowledge_embedding");
+    }
+
+    private List<UUID> run(String sql, String vector) {
+        return jdbc.sql(sql)
+                .param("team", team.id())
+                .param("model", embeddings.modelId())
+                .param("vector", vector)
+                .query((rs, i) -> rs.getObject(1, UUID.class))
+                .list();
+    }
+
+    private static Set<UUID> ids(List<SearchHit> hits) {
+        return hits.stream().map(h -> h.item().id()).collect(Collectors.toSet());
+    }
+
+    private KnowledgeModels.KnowledgeItem add(Team owner, String phase, String type, String title, String content) {
+        return knowledge.add(new NewKnowledge(owner.id(), null, Scope.TEAM, phase, type, title, content, null));
+    }
+}

@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: hivebrain-postgres
+    environment:
+      POSTGRES_DB: hivebrain
+      POSTGRES_USER: hivebrain
+      POSTGRES_PASSWORD: hivebrain
+    ports:
+      - "5433:5432"
+    volumes:
+      - hivebrain-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hivebrain -d hivebrain"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  hivebrain-pgdata:
