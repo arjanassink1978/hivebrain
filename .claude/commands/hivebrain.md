@@ -8,6 +8,9 @@ huidige werkmap als `path`.
 
 Opdracht van de gebruiker: $ARGUMENTS
 
+Noem in elk antwoord op dit commando de live visualisatie, zodat de gebruiker hem niet hoeft te zoeken:
+Hive Flow (live agents, tokens en kosten): http://127.0.0.1:8080/flow
+
 - Is er een opdracht, start dan een nieuwe feature (stap 1).
 - Is er geen opdracht, of vraagt de gebruiker naar de status van een project (ook een ander dan dat van deze
   repository), roep dan `status` aan, met `project` als een naam is genoemd (zie `list_projects`), en vat samen wat er
