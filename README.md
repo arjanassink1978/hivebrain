@@ -27,10 +27,8 @@ Hivebrain draait. Daarna gebruik je `/hivebrain` (zie `.claude/commands/hivebrai
 start Hivebrain via een taak bij het openen van de map en koppelt via `.vscode/mcp.json`. De eerste keer bouwt het
 script de jar, dat duurt even (`MCP_TIMEOUT` in `.claude/settings.json` staat daarop ingesteld). Vereist: Docker, Java,
 Maven en Python 3. Logs staan in `~/.hivebrain/hivebrain.log`.
-Daarbij start `bin/agent-flow-start` ook [Agent Flow](https://github.com/patoles/agent-flow) (vastgezet op 0.9.6): een live
-graph van wat de agents doen, op http://localhost:3001. Vereist Node/npx. Agent Flow zet bij de eerste start Claude
-Code-hooks in `~/.claude/settings.json`. Uitzetten met `HIVEBRAIN_AGENT_FLOW=off`; poort met `AGENT_FLOW_PORT`.
-Model en budget zet je met `HIVEBRAIN_WORKFLOW_MODEL=haiku HIVEBRAIN_WORKFLOW_MAX_BUDGET_USD=0.5` in je omgeving.
+De live visualisatie (Hive Flow) zit in Hivebrain zelf en staat op http://127.0.0.1:8080/flow; zie "Live visualisatie" hieronder.
+Hivebrain kiest zelf per taak een model (goedkoop waar het kan, duurder na een mislukte poging). Wil je één model voor alles, zet dan `HIVEBRAIN_WORKFLOW_MODEL=haiku`; een budget per aanroep met `HIVEBRAIN_WORKFLOW_MAX_BUDGET_USD=0.5`.
 
 **2. Je AI-client koppelen (eenmalig)**
 

@@ -22,7 +22,7 @@ open_flow() {
   elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$FLOW_URL" >/dev/null 2>&1 || true; fi
 }
 
-if healthy; then "$ROOT/bin/agent-flow-start" >&2 || true; announce; exit 0; fi
+if healthy; then announce; exit 0; fi
 
 mkdir -p "$LOG_DIR"
 cd "$ROOT"
@@ -58,7 +58,7 @@ nohup java -jar "$JAR" >>"$LOG" 2>&1 &
 disown
 
 for _ in $(seq 1 120); do
-  if healthy; then echo "Hivebrain draait op http://127.0.0.1:8080/mcp" >&2; "$ROOT/bin/agent-flow-start" >&2 || true; announce; open_flow; exit 0; fi
+  if healthy; then echo "Hivebrain draait op http://127.0.0.1:8080/mcp" >&2; announce; open_flow; exit 0; fi
   sleep 1
 done
 echo "Hivebrain startte niet binnen 2 minuten; zie $LOG" >&2
