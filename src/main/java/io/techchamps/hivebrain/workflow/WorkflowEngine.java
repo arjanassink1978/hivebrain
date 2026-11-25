@@ -25,12 +25,17 @@ import java.util.Optional;
 public class WorkflowEngine {
 
     public NextAction decide(List<Step> allSteps, int maxAttempts) {
+        return decide(allSteps, maxAttempts, Phase.pipeline());
+    }
+
+    /** Als {@link #decide(List, int)}, voor een run met een eigen reeks fasen (bijvoorbeeld een frontend). */
+    public NextAction decide(List<Step> allSteps, int maxAttempts, List<Phase> pipeline) {
         List<Step> steps = allSteps.stream()
                 .filter(s -> Phase.parse(s.phase()).isPresent())
                 .sorted(Comparator.comparing(Step::startedAt).thenComparing(Step::attempt))
                 .toList();
 
-        Phase first = Phase.pipeline().getFirst();
+        Phase first = pipeline.getFirst();
         if (steps.isEmpty()) {
             return new NextAction(Type.START, first, 1, null, "De run begint met fase " + first);
         }
@@ -52,7 +57,8 @@ public class WorkflowEngine {
         Step last = steps.getLast();
         Phase phase = Phase.parse(last.phase()).orElseThrow();
         if (last.status() == StepStatus.APPROVED) {
-            return phase.next()
+            int at = pipeline.indexOf(phase);
+            return (at >= 0 && at + 1 < pipeline.size() ? Optional.of(pipeline.get(at + 1)) : Optional.<Phase>empty())
                     .map(next -> new NextAction(Type.START, next, 1, last, "Fase " + phase + " is goedgekeurd; nu fase " + next))
                     .orElseGet(() -> new NextAction(Type.COMPLETE, null, 0, last, "Alle fasen zijn goedgekeurd"));
         }
@@ -78,7 +84,7 @@ public class WorkflowEngine {
                             + ". Bevestig met confirm_plan."));
         }
         if (plan == null || !plan.parallel()) {
-            return List.of(decide(allSteps, maxAttempts));
+            return List.of(plan == null ? decide(allSteps, maxAttempts) : decide(allSteps, maxAttempts, plan.phases()));
         }
         List<Step> steps = allSteps.stream()
                 .filter(s -> Phase.parse(s.phase()).isPresent())

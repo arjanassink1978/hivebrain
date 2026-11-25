@@ -39,6 +39,11 @@ public enum Phase {
         return java.util.Arrays.stream(values()).filter(p -> p.inPipeline).toList();
     }
 
+    /** De pipeline van een frontend-repository: ontwerp, code en tests; de rest hoort bij een Java-backend. */
+    public static List<Phase> frontendPipeline() {
+        return List.of(DESIGN, CODE, UNIT);
+    }
+
     public Optional<Phase> next() {
         List<Phase> all = pipeline();
         int i = all.indexOf(this);

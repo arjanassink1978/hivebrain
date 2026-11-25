@@ -150,6 +150,19 @@ Fasen en agents (skills staan als markdown in `src/main/resources/skills`):
 | MUTATION | mutation-agent | mutation-gap-analysis | mutation score ≥ drempel (PIT), met feedbacklus |
 | FRONTEND_E2E | frontend-e2e-agent | playwright-e2e | nog niet in de standaardpipeline |
 
+Frontend-repositories (een `package.json` en geen `pom.xml`) hebben een eigen, kortere pipeline: DESIGN, CODE en UNIT.
+Hivebrain herkent dat bij `start_feature` aan de map waarin je werkt. De agents krijgen dan de skills `frontend-coding`
+en `frontend-unit-tests` (Vitest en React Testing Library), en de controles draaien met npm in plaats van Maven:
+
+| Fase | Skill | Gate |
+|---|---|---|
+| CODE | frontend-coding | `npm run build` slaagt (type-controle en build) |
+| UNIT | frontend-unit-tests | `npm test` slaagt (eenmalig, geen watch-modus) |
+
+Een feature die zowel backend als frontend raakt, loopt als twee runs binnen hetzelfde project: een vanuit elke
+repository. Componenttests, API-flow en mutation testing bestaan alleen voor Java-repositories (`PipelineEndToEndTest` en
+`FrontendPipelineEndToEndTest`).
+
 Hoe een run loopt:
 
 - `status` zegt per run wat er moet gebeuren (START, BUSY, AWAIT_APPROVAL, RETRY, ESCALATE, COMPLETE). De

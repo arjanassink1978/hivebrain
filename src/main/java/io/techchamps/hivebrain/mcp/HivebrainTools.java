@@ -21,6 +21,7 @@ import io.techchamps.hivebrain.run.RunService;
 import io.techchamps.hivebrain.workflow.NextAction;
 import io.techchamps.hivebrain.workflow.PhaseExecutor;
 import io.techchamps.hivebrain.workflow.Plan;
+import io.techchamps.hivebrain.workflow.RepositoryKind;
 import io.techchamps.hivebrain.workflow.WorkflowService;
 import org.springframework.stereotype.Component;
 
@@ -212,6 +213,10 @@ public class HivebrainTools {
         var match = resolver.resolve(text(args, "path"));
         String title = required(args, "title");
         Run run = runs.start(match.project().id(), title, optional(args, "description"));
+        RepositoryKind kind = RepositoryKind.detect(match.root());
+        if (kind == RepositoryKind.FRONTEND) {
+            runs.setPlan(run.id(), Plan.forKind(kind).toJson(mapper));   // een frontend heeft een eigen, kortere pipeline
+        }
         StringBuilder sb = new StringBuilder("Run gestart voor project ").append(match.project().name())
                 .append(" (repository ").append(match.repository()).append(").\n")
                 .append("runId: ").append(run.id()).append("\nbranch: ").append(run.branch()).append('\n');

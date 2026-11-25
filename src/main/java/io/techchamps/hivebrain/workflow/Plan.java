@@ -23,6 +23,19 @@ public record Plan(List<List<Phase>> stages, String reason, boolean confirmed) {
         return new Plan(Phase.pipeline().stream().map(List::of).toList(), reason, true);
     }
 
+    /** Het vaste plan voor dit soort repository: alle fasen ervan na elkaar. Er valt niets te bevestigen. */
+    public static Plan forKind(RepositoryKind kind) {
+        String reason = kind == RepositoryKind.FRONTEND
+                ? "Frontend-repository: ontwerp, code en tests, na elkaar"
+                : "Alle fasen na elkaar";
+        return new Plan(kind.pipeline().stream().map(List::of).toList(), reason, true);
+    }
+
+    /** De fasen van dit plan in volgorde, elke fase één keer. */
+    public List<Phase> phases() {
+        return stages.stream().flatMap(List::stream).distinct().toList();
+    }
+
     /**
      * Een voorstel. Alleen deze combinaties kunnen parallel: code met API-tests (de tests volgen het ontwerp) en unit- met
      * componenttests (beide testen bestaande code). Ontwerp en mutation staan altijd op zichzelf.

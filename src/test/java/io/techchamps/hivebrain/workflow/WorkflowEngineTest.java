@@ -146,4 +146,21 @@ class WorkflowEngineTest {
         steps.add(step);
         return step;
     }
+
+    @Test
+    void aFrontendRunIsCompleteAfterDesignCodeAndTests() {
+        Plan plan = Plan.forKind(RepositoryKind.FRONTEND);
+        assertThat(plan.confirmed()).isTrue();
+        assertThat(plan.phases()).containsExactly(Phase.DESIGN, Phase.CODE, Phase.UNIT);
+        assertThat(engine.decideStage(steps, MAX, plan).getFirst())
+                .extracting(NextAction::type, NextAction::phase).containsExactly(Type.START, Phase.DESIGN);
+
+        step(Phase.DESIGN, 1, StepStatus.APPROVED, "anna");
+        step(Phase.CODE, 1, StepStatus.APPROVED, "anna");
+        assertThat(engine.decideStage(steps, MAX, plan).getFirst())
+                .extracting(NextAction::type, NextAction::phase).containsExactly(Type.START, Phase.UNIT);
+
+        step(Phase.UNIT, 1, StepStatus.APPROVED, "anna");
+        assertThat(engine.decideStage(steps, MAX, plan).getFirst().type()).isEqualTo(Type.COMPLETE);
+    }
 }

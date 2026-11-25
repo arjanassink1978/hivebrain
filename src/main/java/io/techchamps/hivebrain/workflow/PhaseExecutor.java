@@ -9,6 +9,7 @@ import io.techchamps.hivebrain.agent.AgentRuntime;
 import io.techchamps.hivebrain.agent.PromptBuilder;
 import io.techchamps.hivebrain.agent.SkillLoader;
 import io.techchamps.hivebrain.build.MavenRunner;
+import io.techchamps.hivebrain.build.NpmRunner;
 import io.techchamps.hivebrain.flow.FlowBus;
 import io.techchamps.hivebrain.build.MutationReport;
 import io.techchamps.hivebrain.git.GitRepo;
@@ -55,6 +56,7 @@ public class PhaseExecutor {
     private final AgentRuntime agent;
     private final SkillLoader skills;
     private final MavenRunner maven;
+    private final NpmRunner npm;
     private final WorkflowEngine engine;
     private final WorkflowProperties properties;
     private final ObjectMapper mapper;
@@ -65,7 +67,7 @@ public class PhaseExecutor {
 
     public PhaseExecutor(RunService runs, ArtifactService artifacts, ProjectService projects,
                          LocalRepositories localRepositories, KnowledgeService knowledge, AgentRuntime agent,
-                         SkillLoader skills, MavenRunner maven, WorkflowEngine engine,
+                         SkillLoader skills, MavenRunner maven, NpmRunner npm, WorkflowEngine engine,
                          WorkflowProperties properties, ObjectMapper mapper, FlowBus flow, ModelRouter router,
                          KnowledgeLearning learning) {
         this.runs = runs;
@@ -76,6 +78,7 @@ public class PhaseExecutor {
         this.agent = agent;
         this.skills = skills;
         this.maven = maven;
+        this.npm = npm;
         this.engine = engine;
         this.properties = properties;
         this.mapper = mapper;
@@ -363,6 +366,9 @@ public class PhaseExecutor {
 
     /** De gate van een fase: controleert het resultaat in de hoofdmap van de repository. */
     private Outcome gatePart(Phase phase, Job job) {
+        if (RepositoryKind.detect(job.dir()) == RepositoryKind.FRONTEND) {
+            return frontendGate(phase, job);
+        }
         ObjectNode details = mapper.createObjectNode();
         double minCoverage = job.project().thresholds().lineCoverage();
         switch (phase) {
@@ -391,6 +397,28 @@ public class PhaseExecutor {
                         : Outcome.of(false, "Tests falen:\n" + build.output(), details);
             }
             default -> throw new IllegalStateException("Fase " + phase + " heeft geen aparte gate");
+        }
+    }
+
+    /** De controles voor een frontend-repository: bouwen voor de code, de tests voor de testfase. */
+    private Outcome frontendGate(Phase phase, Job job) {
+        ObjectNode details = mapper.createObjectNode();
+        switch (phase) {
+            case CODE -> {
+                var build = gate(phase, job, "npm run build", () -> npm.build(job.dir()), r -> r.success(), r -> r.output());
+                details.put("compiles", build.success());
+                return build.success()
+                        ? Outcome.of(true, "Frontend bouwt (type-controle en build slagen)", details)
+                        : Outcome.of(false, "Frontend bouwt niet:\n" + build.output(), details);
+            }
+            case UNIT -> {
+                var tests = gate(phase, job, "npm test", () -> npm.test(job.dir()), r -> r.success(), r -> r.output());
+                details.put("testsPassed", tests.success());
+                return tests.success()
+                        ? Outcome.of(true, "Tests slagen", details)
+                        : Outcome.of(false, "Tests falen:\n" + tests.output(), details);
+            }
+            default -> throw new IllegalStateException("Fase " + phase + " bestaat niet voor een frontend-repository");
         }
     }
 
@@ -458,14 +486,16 @@ public class PhaseExecutor {
             }
             last[0] = System.currentTimeMillis();
         };
-        maven.listen(line -> {
+        java.util.function.Consumer<String> listener = line -> {
             if (pending.length() < 4000) {
                 pending.append(line.length() > 300 ? line.substring(0, 300) : line).append('\n');
             }
             if (System.currentTimeMillis() - last[0] >= 1000) {
                 flush.run();
             }
-        });
+        };
+        maven.listen(listener);
+        npm.listen(listener);
         try {
             T result = action.get();
             flush.run();
@@ -475,6 +505,7 @@ public class PhaseExecutor {
             return result;
         } finally {
             maven.stopListening();
+            npm.stopListening();
         }
     }
 
@@ -507,7 +538,7 @@ public class PhaseExecutor {
                 .set("inputs", handoff(job, phase)), 0, 0, BigDecimal.ZERO);
         live.onEvent("agent.started", mapper.createObjectNode().put("requestedModel", choice.model())
                 .put("modelTier", choice.tier()).put("modelReason", choice.reason()).put("workDir", job.home().toString()));
-        AgentResult result = agent.run(new AgentRequest(job.dir(), skills.load(phase.skill()), prompt,
+        AgentResult result = agent.run(new AgentRequest(job.dir(), skills.load(RepositoryKind.detect(job.dir()).skill(phase)), prompt,
                 choice.model(), properties.maxBudgetUsd(), live, choice.env()));
         ObjectNode payload = mapper.createObjectNode().put("phase", phase.name()).put("agent", phase.agent())
                 .put("success", result.success()).put("knowledgeItems", hits.size())
@@ -536,6 +567,10 @@ public class PhaseExecutor {
         return list;
     }
 
+    /** Testnamen in een JS/TS-testbestand: it("...") of test("..."), ook met backticks of enkele quotes. */
+    private static final java.util.regex.Pattern JS_TEST = java.util.regex.Pattern.compile(
+            "\\b(?:it|test)(?:\\.\\w+)?\\s*\\(\\s*[\"'`]([^\"'`]+)[\"'`]");
+
     /** Wat eerdere fasen (en hun agents) aan deze agent doorgeven, via het ontwerp en de branch. */
     private com.fasterxml.jackson.databind.node.ArrayNode handoff(Job job, Phase phase) {
         var list = mapper.createArrayNode();
@@ -563,11 +598,12 @@ public class PhaseExecutor {
                     continue;
                 }
                 String path = parts[parts.length - 1];
-                boolean isTest = path.contains("src/test/") || path.matches(".*Tests?\\.java");
+                boolean isTest = path.contains("src/test/") || path.matches(".*Tests?\\.java")
+                        || path.matches(".*\\.(test|spec)\\.[jt]sx?") || path.contains("__tests__/");
                 var file = mapper.createObjectNode().put("path", path).put("status", parts[0].substring(0, 1)).put("test", isTest);
                 var names = file.putArray("tests");
-                if (isTest && path.endsWith(".java") && !parts[0].startsWith("D")) {
-                    var m = TEST_METHOD.matcher(java.nio.file.Files.readString(dir.resolve(path)));
+                if (isTest && !parts[0].startsWith("D") && (path.endsWith(".java") || path.matches(".*\\.[jt]sx?"))) {
+                    var m = (path.endsWith(".java") ? TEST_METHOD : JS_TEST).matcher(java.nio.file.Files.readString(dir.resolve(path)));
                     while (m.find()) {
                         names.add(m.group(1));
                         tests++;

@@ -88,6 +88,10 @@ public class FakeAgentRuntime implements AgentRuntime {
                         }
                         """);
                 failNextUnitTests = false;
+            } else if (skill.contains("Frontend-code schrijven")) {
+                write(request, "src/logout.js", "export function logout() { return true; }\n");
+            } else if (skill.contains("Frontend-tests schrijven")) {
+                write(request, "src/logout.test.js", "test('logout geeft true', () => {});\n");
             } else if (skill.contains("Componenttests")) {
                 write(request, "src/test/java/demo/ComponentSmokeTest.java", """
                         package demo;
