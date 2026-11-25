@@ -129,7 +129,8 @@
       <button id="rp-play">▶</button>
       <input type="range" id="rp-slider" min="0" max="0" value="0">
       <span class="lbl2" id="rp-label"></span>
-      <select id="rp-speed"><option value="2">langzaam</option><option value="6" selected>normaal</option><option value="20">snel</option><option value="60">zeer snel</option></select>
+      <span id="rp-event" style="flex-basis:100%;font:12px ui-monospace,Menlo,monospace;color:var(--cyan);overflow-wrap:anywhere"></span>
+      <select id="rp-speed"><option value="1">langzaam</option><option value="3" selected>normaal</option><option value="10">snel</option><option value="40">zeer snel</option></select>
       <span class="jumps" id="rp-jumps"></span>
       <button id="rp-live">terug naar live</button>
     </div>
@@ -238,6 +239,29 @@ function applyEvent(r, ev, live) {
     pushLog(r, { at: ev.at, phase: pl.phase, kind: 'action', tool: pl.tool, input: pl.input || {}, result: pl.result || '', error: !!pl.error });
     if (live) graphActionDone(r, pl);
     else graphFileSeed(r, pl);
+  } else if (t === 'agent.started') {
+    const p = phaseOf();
+    if (pl.workDir) r.workDir = pl.workDir;
+    if (live && p) {
+      p.live.clear(); p.status = 'RUNNING';
+      if (ev.stepId && p.stepId !== ev.stepId) { p.stepId = ev.stepId; p.agent = pl.agent; p.done = { in: 0, out: 0, cache: 0, cost: 0 }; p.actions = 0; p.startedAt = ev.at; p.attempt++; }
+    }
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'step', text: pl.agent + ' gestart · ' + short(pl.requestedModel) + (pl.modelTier ? ' (' + pl.modelTier.toLowerCase() + ': ' + pl.modelReason + ')' : '') });
+    if (live) graphSend(r, pl.phase);
+  } else if (t === 'agent.init') {
+    const p = phaseOf(); if (p) p.model = pl.model;
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'step', text: 'model ' + pl.model });
+  } else if (t === 'agent.usage') {
+    const p = phaseOf(); if (!p) return;
+    if (pl.model) p.model = pl.model;
+    p.live.set(pl.messageId || ('m' + ev.id), { in: pl.inputTokens || 0, out: pl.outputTokens || 0, cache: (pl.cacheReadTokens || 0) + (pl.cacheCreationTokens || 0) });
+  } else if (t === 'agent.tool') {
+    if (live) { r.pending.set(pl.toolId, { at: ev.at, phase: pl.phase, tool: pl.tool, detail: pl.detail }); graphTool(r, pl); }
+  } else if (t === 'gate.started') {
+    (r.gates = r.gates || new Map()).set(pl.phase + pl.label, { at: ev.at, phase: pl.phase, label: pl.label, lines: [] });
+  } else if (t === 'gate.output') {
+    const g = r.gates && r.gates.get(pl.phase + pl.label);
+    if (g) { g.lines.push(...String(pl.lines).split('\n').filter(Boolean)); if (g.lines.length > 12) g.lines = g.lines.slice(-12); }
   } else if (t === 'phase.result') {
     (r.results = r.results || {})[pl.phase] = pl;
   } else if (t === 'agent.prompt') {
@@ -266,6 +290,7 @@ function applyEvent(r, ev, live) {
     }
     const gate = pl.gateOutcome && pl.gateOutcome.summary ? ' · ' + first(pl.gateOutcome.summary) : '';
     if (p && pl.gateOutcome) p.gate = pl.gateOutcome;
+    if (p && r.gates && t !== 'step.started') for (const k of [...r.gates.keys()]) if (k.startsWith(p.name)) r.gates.delete(k);
     if (live && !ev.replay && ['step.waiting_for_approval', 'step.failed', 'step.approved'].includes(t)) refreshArtifacts(r);
     const gateFull = pl.gateOutcome && pl.gateOutcome.summary ? pl.gateOutcome.summary : '';
     pushLog(r, { at: ev.at, phase: p ? p.name : null, kind: 'step', stepType: t, appr: pl.approval || null, gateSummary: pl.gateOutcome && pl.gateOutcome.summary || '', full: gateFull.includes('\n') ? gateFull : '', comment: pl.approval && pl.approval.comment || pl.comment || '', text: (p ? p.name + ' ' : '') + t.replace('step.', '') + (pl.attempt ? ' (poging ' + pl.attempt + ')' : '') + gate });
@@ -291,29 +316,6 @@ function onFlow(m) {
   const d = m.data, at = Date.parse(m.at), r = runState(m.runId);
   const p = d.phase ? r.phases[d.phase] : null;
   switch (m.type) {
-    case 'agent.started':
-      if (d.workDir) r.workDir = d.workDir;
-      if (p) {
-        p.live.clear(); p.status = 'RUNNING';
-        if (m.stepId && p.stepId !== m.stepId) { p.stepId = m.stepId; p.agent = d.agent; p.done = { in: 0, out: 0, cache: 0, cost: 0 }; p.actions = 0; p.startedAt = at; p.attempt++; }
-      }
-      pushLog(r, { at, phase: d.phase, kind: 'step', text: d.agent + ' gestart · ' + short(d.requestedModel) + (d.modelTier ? ' (' + d.modelTier.toLowerCase() + ': ' + d.modelReason + ')' : '') });
-      graphSend(r, d.phase); break;
-    case 'agent.init': if (p) p.model = d.model; pushLog(r, { at, phase: d.phase, kind: 'step', text: 'model ' + d.model }); break;
-    case 'agent.usage':
-      if (!p) break;
-      if (d.model) p.model = d.model;
-      p.live.set(d.messageId || ('m' + m.seq), { in: d.inputTokens, out: d.outputTokens, cache: d.cacheReadTokens + d.cacheCreationTokens });
-      break;
-    case 'agent.tool':
-      r.pending.set(d.toolId, { at, phase: d.phase, tool: d.tool, detail: d.detail });
-      graphTool(r, d); break;
-    case 'gate.started': (r.gates = r.gates || new Map()).set(d.phase + d.label, { at, phase: d.phase, label: d.label, lines: [] }); break;
-    case 'gate.output': {
-      const g = r.gates && r.gates.get(d.phase + d.label);
-      if (g) { g.lines.push(...String(d.lines).split('\n').filter(Boolean)); if (g.lines.length > 12) g.lines = g.lines.slice(-12); }
-      break;
-    }
     case 'run.event':
       applyEvent(r, { id: d.eventId, stepId: m.stepId, type: d.eventType, payload: d.payload, in: d.inputTokens, out: d.outputTokens,
         cost: Number(d.costUsd), at }, true); break;
@@ -553,6 +555,24 @@ function buildJumps() {
     b.onclick = () => { pauseReplay(); seekReplay(last + 1, true); }; box.append(b);
   }
 }
+function describeEvent(e) {
+  const pl = e.payload || {}, t = e.type;
+  if (t === 'agent.action') return pl.phase + ' · agent gebruikt ' + pl.tool + ' ' + first(headline({ tool: pl.tool, input: pl.input || {} })).slice(0, 110);
+  if (t === 'agent.message') return pl.phase + ' · agent denkt: ' + first(pl.text).slice(0, 110);
+  if (t === 'agent.prompt') return pl.phase + ' · Hivebrain geeft de opdracht aan ' + pl.agent;
+  if (t === 'agent.call') return pl.phase + ' · ' + pl.agent + ' stuurt het antwoord terug (' + (pl.success ? 'gelukt' : 'mislukt') + ')';
+  if (t === 'gate.result') return pl.phase + ' · controle ' + pl.label + (pl.success ? ' geslaagd' : ' mislukt');
+  if (t === 'mutation.iteration') return pl.phase + ' · mutation iteratie ' + pl.iteration + ': ' + Number(pl.score).toFixed(1) + '%';
+  if (t === 'phase.result') return pl.phase + ' · resultaat: ' + pl.testCount + ' tests, ' + pl.fileCount + ' bestanden';
+  if (t === 'agent.started') return pl.phase + ' · ' + pl.agent + ' gestart met ' + short(pl.requestedModel);
+  if (t === 'agent.init') return pl.phase + ' · agent verbonden, model ' + pl.model;
+  if (t === 'agent.tool') return pl.phase + ' · ' + pl.tool + ' gestart ' + first(pl.detail).slice(0, 100);
+  if (t === 'agent.usage') return pl.phase + ' · tokens: ' + fmt(pl.inputTokens || 0) + ' in / ' + fmt(pl.outputTokens || 0) + ' uit';
+  if (t === 'gate.started') return pl.phase + ' · controle gestart: ' + pl.label;
+  if (t === 'gate.output') return pl.phase + ' · ' + pl.label + ': ' + first(String(pl.lines).trim().split('\n').pop()).slice(0, 100);
+  if (t.startsWith('step.')) return (pl.phase ? pl.phase + ' · ' : '') + 'stap ' + t.replace('step.', '') + (pl.approval ? (pl.approval.approved ? ' (goedgekeurd door ' + pl.approval.by + ')' : ' (afgekeurd)') : '');
+  return t.replace('.', ' ');
+}
 function seekReplay(i, rebuild) {
   i = Math.max(0, Math.min(replayEvents.length, i));
   const forward = replayClone && !rebuild && i >= replayAt && i - replayAt <= 60;
@@ -577,7 +597,9 @@ function seekReplay(i, rebuild) {
   $('rp-slider').value = i;
   const t0 = replayEvents[0].at, el = Math.round((replayNow - t0) / 1000);
   $('rp-label').textContent = i + ' / ' + replayEvents.length + ' · ' + new Date(replayNow).toLocaleString('nl-NL') + ' · +' + fmtDur(el * 1000);
+  $('rp-event').textContent = i > 0 ? '▸ ' + describeEvent(replayEvents[i - 1]) : '▸ begin van de run';
   renderLog(true); renderRows(); updateHeader(); renderPlan();
+  const lg = $('log'); lg.scrollTop = lg.scrollHeight; const cm = $('comms'); cm.scrollTop = cm.scrollHeight;
 }
 function playReplay() {
   if (replayAt >= replayEvents.length) seekReplay(0, true);

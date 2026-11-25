@@ -431,14 +431,15 @@ public class PhaseExecutor {
      */
     private <T> T gate(Phase phase, Job job, String label, java.util.function.Supplier<T> action,
                        java.util.function.Predicate<T> success, java.util.function.Function<T, String> output) {
-        flow.publish("gate.started", job.run().id(), job.step().id(),
-                mapper.createObjectNode().put("phase", phase.name()).put("label", label));
+        runs.addEvent(job.run().id(), job.step().id(), "gate.started",
+                mapper.createObjectNode().put("phase", phase.name()).put("label", label), 0, 0, BigDecimal.ZERO);
         StringBuilder pending = new StringBuilder();
         long[] last = {0};
         Runnable flush = () -> {
             if (!pending.isEmpty()) {
-                flow.publish("gate.output", job.run().id(), job.step().id(),
-                        mapper.createObjectNode().put("phase", phase.name()).put("label", label).put("lines", pending.toString()));
+                runs.addEvent(job.run().id(), job.step().id(), "gate.output",
+                        mapper.createObjectNode().put("phase", phase.name()).put("label", label).put("lines", pending.toString()),
+                        0, 0, BigDecimal.ZERO);
                 pending.setLength(0);
             }
             last[0] = System.currentTimeMillis();
@@ -478,12 +479,10 @@ public class PhaseExecutor {
         String prompt = PromptBuilder.build(task, feedback, hits);
         AgentListener live = (type, data) -> {
             data.put("phase", phase.name()).put("agent", phase.agent());
-            // Wat de agent deed en zei bewaren we in het brein (en gaat zo ook live mee); de rest is alleen live.
-            switch (type) {
-                case "agent.action" -> runs.addEvent(job.run().id(), job.step().id(), "agent.action", data, 0, 0, BigDecimal.ZERO);
-                case "agent.text" -> runs.addEvent(job.run().id(), job.step().id(), "agent.message", data, 0, 0, BigDecimal.ZERO);
-                default -> flow.publish(type, job.run().id(), job.step().id(), data);
-            }
+            // Alles wat de agent doet bewaren we in het brein, ook de tussenstappen (tool-start, tokens per beurt). Zo kan
+            // de flow de run later exact terugspelen; vastleggen publiceert het ook meteen live.
+            String stored = "agent.text".equals(type) ? "agent.message" : type;
+            runs.addEvent(job.run().id(), job.step().id(), stored, data, 0, 0, BigDecimal.ZERO);
         };
         // Wat Hivebrain de agent meegeeft, zodat de visualisatie de opdracht en de feedback kan tonen.
         runs.addEvent(job.run().id(), job.step().id(), "agent.prompt", mapper.createObjectNode()

@@ -18,6 +18,13 @@ spring:
     # brein wil je dat juist niet: een installatie die achterloopt moet weigeren te starten in plaats van tegen een
     # nieuwer schema te werken. Alleen overgeslagen oudere migraties worden nog genegeerd.
     ignore-migration-patterns: "*:ignored"
+  web:
+    resources:
+      # De flow-pagina verandert vaak; de browser moet hem bij elke keer opnieuw controleren, anders blijft een oude versie hangen.
+      cache:
+        cachecontrol:
+          no-cache: true
+          must-revalidate: true
 
 hivebrain:
   # Wie deze installatie draait; wordt bij elke run vastgelegd. Standaard de gebruikersnaam van het systeem.
