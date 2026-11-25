@@ -7,4 +7,8 @@ public record AgentResult(boolean success, String output, String model, long inp
     public static AgentResult failure(String error) {
         return new AgentResult(false, "", null, 0, 0, 0, error);
     }
+
+    public AgentResult withModel(String model) {
+        return new AgentResult(success, output, model, inputTokens, outputTokens, costUsd, error);
+    }
 }

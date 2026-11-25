@@ -12,7 +12,17 @@ JAR="$ROOT/target/hivebrain-0.1.0-SNAPSHOT.jar"
 
 healthy() { curl -fs -m 2 -o /dev/null "$HEALTH"; }
 
-if healthy; then "$ROOT/bin/agent-flow-start" >&2 || true; exit 0; fi
+# De live visualisatie zit in Hivebrain zelf. De URL gaat naar stdout, zodat hij in de SessionStart-melding van Claude
+# Code staat en in de terminal aanklikbaar is. Zet HIVEBRAIN_FLOW_OPEN=on om hem bij een verse start ook te openen.
+FLOW_URL="http://127.0.0.1:8080/flow"
+announce() { echo "Hive Flow (live agents, tokens en kosten): $FLOW_URL"; }
+open_flow() {
+  [ "${HIVEBRAIN_FLOW_OPEN:-off}" = "on" ] || return 0
+  if command -v open >/dev/null 2>&1; then open "$FLOW_URL" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$FLOW_URL" >/dev/null 2>&1 || true; fi
+}
+
+if healthy; then "$ROOT/bin/agent-flow-start" >&2 || true; announce; exit 0; fi
 
 mkdir -p "$LOG_DIR"
 cd "$ROOT"
@@ -48,7 +58,7 @@ nohup java -jar "$JAR" >>"$LOG" 2>&1 &
 disown
 
 for _ in $(seq 1 120); do
-  if healthy; then echo "Hivebrain draait op http://127.0.0.1:8080/mcp" >&2; "$ROOT/bin/agent-flow-start" >&2 || true; exit 0; fi
+  if healthy; then echo "Hivebrain draait op http://127.0.0.1:8080/mcp" >&2; "$ROOT/bin/agent-flow-start" >&2 || true; announce; open_flow; exit 0; fi
   sleep 1
 done
 echo "Hivebrain startte niet binnen 2 minuten; zie $LOG" >&2

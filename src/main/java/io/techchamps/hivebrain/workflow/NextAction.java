@@ -24,6 +24,8 @@ public record NextAction(Type type, Phase phase, int attempt, Step previous, Str
         RETRY,
         /** Het maximum aantal pogingen is bereikt; een teamlid moet beslissen. */
         ESCALATE,
+        /** Hivebrain stelde een uitvoeringsplan voor dat een teamlid nog moet bevestigen. */
+        AWAIT_PLAN,
         /** Alle fasen zijn goedgekeurd. */
         COMPLETE
     }

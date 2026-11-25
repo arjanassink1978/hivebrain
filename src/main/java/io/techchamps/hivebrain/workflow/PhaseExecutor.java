@@ -2,12 +2,14 @@ package io.techchamps.hivebrain.workflow;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.techchamps.hivebrain.agent.AgentListener;
 import io.techchamps.hivebrain.agent.AgentRequest;
 import io.techchamps.hivebrain.agent.AgentResult;
 import io.techchamps.hivebrain.agent.AgentRuntime;
 import io.techchamps.hivebrain.agent.PromptBuilder;
 import io.techchamps.hivebrain.agent.SkillLoader;
 import io.techchamps.hivebrain.build.MavenRunner;
+import io.techchamps.hivebrain.flow.FlowBus;
 import io.techchamps.hivebrain.build.MutationReport;
 import io.techchamps.hivebrain.git.GitRepo;
 import io.techchamps.hivebrain.knowledge.KnowledgeModels.SearchHit;
@@ -28,6 +30,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -55,12 +58,14 @@ public class PhaseExecutor {
     private final WorkflowEngine engine;
     private final WorkflowProperties properties;
     private final ObjectMapper mapper;
+    private final FlowBus flow;
+    private final ModelRouter router;
     private final ExecutorService background = Executors.newVirtualThreadPerTaskExecutor();
 
     public PhaseExecutor(RunService runs, ArtifactService artifacts, ProjectService projects,
                          LocalRepositories localRepositories, KnowledgeService knowledge, AgentRuntime agent,
                          SkillLoader skills, MavenRunner maven, WorkflowEngine engine,
-                         WorkflowProperties properties, ObjectMapper mapper) {
+                         WorkflowProperties properties, ObjectMapper mapper, FlowBus flow, ModelRouter router) {
         this.runs = runs;
         this.artifacts = artifacts;
         this.projects = projects;
@@ -72,10 +77,16 @@ public class PhaseExecutor {
         this.engine = engine;
         this.properties = properties;
         this.mapper = mapper;
+        this.flow = flow;
+        this.router = router;
     }
 
     /** Alles wat een uitvoering nodig heeft, vastgelegd op het moment dat de stap is geclaimd. */
-    private record Job(Step step, Run run, Project project, String repository, Path dir, Step previous) {
+    private record Job(Step step, Run run, Project project, String repository, Path dir, Path home, Step previous) {
+        /** Dezelfde taak in een andere werkmap (een eigen worktree voor een parallelle fase). */
+        Job withDir(Path other) {
+            return new Job(step, run, project, repository, other, home, previous);
+        }
     }
 
     /** Claimt de volgende stap en voert hem op de achtergrond uit. Geeft de lopende stap meteen terug. */
@@ -85,24 +96,50 @@ public class PhaseExecutor {
 
     /** Als {@link #start(UUID, String)}, maar de agent werkt in {@code dir} in plaats van het geconfigureerde pad. */
     public Step start(UUID runId, String repository, Path dir) {
-        Job job = claim(runId, repository, dir);
-        background.submit(() -> perform(job));
-        return job.step();
+        return startAll(runId, repository, dir).getFirst();
+    }
+
+    /**
+     * Start alle fasen die nu aan de beurt zijn. Volgens een bevestigd parallel plan zijn dat er meerdere; ze draaien dan
+     * tegelijk, elk in een eigen worktree, en worden daarna samengevoegd en gecontroleerd.
+     */
+    public List<Step> startAll(UUID runId, String repository, Path dir) {
+        List<Job> jobs = claimAll(runId, repository, dir);
+        background.submit(() -> run(jobs));
+        return jobs.stream().map(Job::step).toList();
     }
 
     /** Claimt de volgende stap en wacht tot hij klaar is. Voor tests en scripts. */
     public Step startAndWait(UUID runId, String repository) {
-        Job job = claim(runId, repository, null);
-        perform(job);
-        return runs.getStep(job.step().id());
+        List<Job> jobs = claimAll(runId, repository, null);
+        run(jobs);
+        return runs.getStep(jobs.getFirst().step().id());
     }
 
-    private Job claim(UUID runId, String repository, Path explicitDir) {
+    /** Alle stappen die {@link #startAndWait} startte, na afloop; voor parallelle fasen. */
+    public List<Step> startAllAndWait(UUID runId, String repository) {
+        List<Job> jobs = claimAll(runId, repository, null);
+        run(jobs);
+        return jobs.stream().map(j -> runs.getStep(j.step().id())).toList();
+    }
+
+    private void run(List<Job> jobs) {
+        if (jobs.size() == 1) {
+            perform(jobs.getFirst());
+        } else {
+            performParallel(jobs);
+        }
+    }
+
+    private List<Job> claimAll(UUID runId, String repository, Path explicitDir) {
         Run run = runs.getRun(runId);
         Project project = projects.get(run.projectId());
-        NextAction action = engine.decide(runs.detail(runId).steps(), project.thresholds().maxAttempts());
-        if (!action.canExecute()) {
-            throw new IllegalStateException("Er is nu niets uit te voeren voor run " + runId + ": " + action.message());
+        List<NextAction> actions = engine.decideStage(runs.detail(runId).steps(), project.thresholds().maxAttempts(),
+                Plan.fromJson(runs.plan(runId)));
+        List<NextAction> startable = actions.stream().filter(NextAction::canExecute).toList();
+        if (startable.isEmpty()) {
+            throw new IllegalStateException("Er is nu niets uit te voeren voor run " + runId + ": "
+                    + String.join("; ", actions.stream().map(NextAction::message).toList()));
         }
         String repoName;
         Path dir;
@@ -116,8 +153,13 @@ public class PhaseExecutor {
             dir = Path.of(repo.localPath());
         }
         new GitRepo(dir).checkoutOrCreate(run.branch());
-        Step step = runs.startStep(runId, action.phase().name(), action.phase().agent());
-        return new Job(step, run, project, repoName, dir, action.previous());
+        boolean concurrent = actions.size() > 1;   // naast deze fase staat een andere fase van het plan open
+        List<Job> jobs = new ArrayList<>();
+        for (NextAction action : startable) {
+            Step step = runs.startStep(runId, action.phase().name(), action.phase().agent(), concurrent);
+            jobs.add(new Job(step, run, project, repoName, dir, dir, action.previous()));
+        }
+        return jobs;
     }
 
     private LocalRepositories.Status pickRepository(Project project, String name) {
@@ -160,6 +202,109 @@ public class PhaseExecutor {
         }
     }
 
+    /** Een parallelle fase: eigen worktree en branch, tot de agent klaar is en de branch is samengevoegd. */
+    private static final class Lane {
+        final Job job;
+        Job inWorktree;
+        Path worktree;
+        String branch;
+        Outcome failure;
+
+        Lane(Job job) {
+            this.job = job;
+        }
+
+        Phase phase() {
+            return Phase.parse(job.step().phase()).orElseThrow();
+        }
+    }
+
+    /**
+     * Laat de agents van de fasen tegelijk werken, elk in een eigen worktree. Daarna worden de branches samengevoegd op de
+     * runbranch (bij een conflict draait die fase later opnieuw, alleen) en draaien de gates op het geheel.
+     */
+    private void performParallel(List<Job> jobs) {
+        GitRepo main = new GitRepo(jobs.getFirst().home());
+        String branch = jobs.getFirst().run().branch();
+        List<Lane> lanes = jobs.stream().map(Lane::new).toList();
+        try {
+            for (Lane lane : lanes) {
+                try {
+                    lane.worktree = java.nio.file.Files.createTempDirectory("hivebrain-" + lane.phase().name().toLowerCase() + "-");
+                    lane.branch = branch + "-" + lane.phase().name().toLowerCase();
+                    main.addWorktree(lane.worktree, lane.branch, branch);
+                    lane.inWorktree = lane.job.withDir(lane.worktree);
+                } catch (java.io.IOException | RuntimeException e) {
+                    lane.failure = Outcome.of(false, "Kon geen eigen werkmap maken voor " + lane.phase() + ": " + e.getMessage(),
+                            mapper.createObjectNode());
+                }
+            }
+            lanes.stream().filter(l -> l.failure == null)
+                    .map(l -> java.util.concurrent.CompletableFuture.runAsync(() -> agentInLane(l), background))
+                    .toList().forEach(java.util.concurrent.CompletableFuture::join);
+            for (Lane lane : lanes) {
+                if (lane.failure == null && !main.merge(lane.branch, "hivebrain: " + lane.phase() + " samengevoegd voor "
+                        + lane.job.run().title())) {
+                    lane.failure = Outcome.of(false, "Samenvoegen van " + lane.phase() + " gaf een conflict met een andere "
+                            + "parallelle fase. Deze fase draait opnieuw, nu op het samengevoegde resultaat.",
+                            mapper.createObjectNode());
+                }
+            }
+        } finally {
+            for (Lane lane : lanes) {
+                cleanup(main, lane);
+            }
+        }
+        for (Lane lane : lanes) {
+            Outcome outcome;
+            try {
+                outcome = lane.failure != null ? lane.failure : gatePart(lane.phase(), lane.job);
+            } catch (RuntimeException e) {
+                log.warn("Gate van fase {} van run {} mislukte", lane.phase(), lane.job.run().id(), e);
+                outcome = Outcome.of(false, "Controle mislukte: " + e.getMessage(), mapper.createObjectNode());
+            }
+            ObjectNode commits = mapper.createObjectNode();
+            if (lane.failure == null) {
+                commits.put(lane.job.repository(), main.head());
+            }
+            outcome.details().put("passed", outcome.passed()).put("summary", outcome.summary()).put("parallel", true);
+            runs.updateStep(lane.job.step().id(), outcome.passed() ? StepStatus.WAITING_FOR_APPROVAL : StepStatus.FAILED,
+                    outcome.details(), null, commits.isEmpty() ? null : commits);
+        }
+    }
+
+    private void agentInLane(Lane lane) {
+        try {
+            Outcome failed = agentPart(lane.phase(), lane.inWorktree);
+            if (failed != null) {
+                lane.failure = failed;
+                return;
+            }
+            new GitRepo(lane.worktree).commitAll("hivebrain: " + lane.phase() + " (poging " + lane.job.step().attempt()
+                    + ") voor " + lane.job.run().title());
+        } catch (RuntimeException e) {
+            log.warn("Fase {} van run {} mislukte", lane.phase(), lane.job.run().id(), e);
+            lane.failure = Outcome.of(false, "Uitvoering mislukte: " + e.getMessage(), mapper.createObjectNode());
+        }
+    }
+
+    private void cleanup(GitRepo main, Lane lane) {
+        try {
+            if (lane.worktree != null) {
+                main.removeWorktree(lane.worktree);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Kon worktree {} niet opruimen", lane.worktree, e);
+        }
+        try {
+            if (lane.branch != null) {
+                main.deleteBranch(lane.branch);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Kon branch {} niet verwijderen", lane.branch, e);
+        }
+    }
+
     private record Outcome(boolean passed, String summary, ObjectNode details) {
         static Outcome of(boolean passed, String summary, ObjectNode details) {
             return new Outcome(passed, summary, details);
@@ -178,11 +323,29 @@ public class PhaseExecutor {
                 artifacts.add(job.run().id(), job.step().id(), phase.name(), "design", "ontwerp", "text/markdown", r.output());
                 return Outcome.of(true, "Ontwerp opgeleverd (zie artefact ontwerp)", details);
             }
+            case CODE, UNIT, COMPONENT, API_FLOW -> {
+                Outcome failed = agentPart(phase, job);
+                return failed != null ? failed : gatePart(phase, job);
+            }
+            case MUTATION -> {
+                return mutationLoop(phase, job, details);
+            }
+            default -> throw new IllegalStateException("Fase " + phase + " kan niet worden uitgevoerd");
+        }
+    }
+
+    /** Het agent-deel van een fase in de werkmap van de taak. Geeft een mislukte uitkomst, of null als de agent slaagde. */
+    private Outcome agentPart(Phase phase, Job job) {
+        AgentResult r = callAgent(phase, job, task(phase, job), feedback(job));
+        return r.success() ? null : failedAgent(r, mapper.createObjectNode());
+    }
+
+    /** De gate van een fase: controleert het resultaat in de hoofdmap van de repository. */
+    private Outcome gatePart(Phase phase, Job job) {
+        ObjectNode details = mapper.createObjectNode();
+        double minCoverage = job.project().thresholds().lineCoverage();
+        switch (phase) {
             case CODE -> {
-                AgentResult r = callAgent(phase, job, task(phase, job), feedback(job));
-                if (!r.success()) {
-                    return failedAgent(r, details);
-                }
                 var build = maven.compile(job.dir());
                 details.put("compiles", build.success());
                 return build.success()
@@ -190,10 +353,6 @@ public class PhaseExecutor {
                         : Outcome.of(false, "Code compileert niet:\n" + build.output(), details);
             }
             case UNIT -> {
-                AgentResult r = callAgent(phase, job, task(phase, job), feedback(job));
-                if (!r.success()) {
-                    return failedAgent(r, details);
-                }
                 var coverage = maven.coverage(job.dir());
                 details.put("testsPassed", coverage.testsPassed()).put("lineCoverage", coverage.lineCoverage())
                         .put("threshold", minCoverage);
@@ -204,20 +363,13 @@ public class PhaseExecutor {
                 return Outcome.of(ok, String.format("Line coverage %.1f%% (drempel %.0f%%)", coverage.lineCoverage(), minCoverage), details);
             }
             case COMPONENT, API_FLOW -> {
-                AgentResult r = callAgent(phase, job, task(phase, job), feedback(job));
-                if (!r.success()) {
-                    return failedAgent(r, details);
-                }
                 var build = maven.test(job.dir());
                 details.put("testsPassed", build.success());
                 return build.success()
                         ? Outcome.of(true, "Tests slagen", details)
                         : Outcome.of(false, "Tests falen:\n" + build.output(), details);
             }
-            case MUTATION -> {
-                return mutationLoop(phase, job, details);
-            }
-            default -> throw new IllegalStateException("Fase " + phase + " kan niet worden uitgevoerd");
+            default -> throw new IllegalStateException("Fase " + phase + " heeft geen aparte gate");
         }
     }
 
@@ -247,7 +399,7 @@ public class PhaseExecutor {
             }
             String gaps = "De mutation score is " + String.format("%.1f", report.score()) + "% en moet minimaal "
                     + (int) threshold + "% zijn. Overlevende mutanten:\n" + report.survivorsAsText();
-            AgentResult r = callAgent(phase, job, task(phase, job), gaps);
+            AgentResult r = callAgent(phase, job, task(phase, job), gaps, iteration);
             if (!r.success()) {
                 return failedAgent(r, details);
             }
@@ -266,12 +418,29 @@ public class PhaseExecutor {
 
     /** Roept de agent aan met skill, taak, feedback en kennis, en logt tokens en kosten in de run. */
     private AgentResult callAgent(Phase phase, Job job, String task, String feedback) {
+        return callAgent(phase, job, task, feedback, 1);
+    }
+
+    private AgentResult callAgent(Phase phase, Job job, String task, String feedback, int iteration) {
+        ModelRouter.Choice choice = router.choose(phase.name(), job.step().attempt(), iteration);
         List<SearchHit> hits = knowledge.search(job.project().id(), job.run().title() + " " + phase, phase.name(), null, KNOWLEDGE_LIMIT);
         String prompt = PromptBuilder.build(task, feedback, hits);
+        AgentListener live = (type, data) -> {
+            data.put("phase", phase.name()).put("agent", phase.agent());
+            // Wat de agent deed en zei bewaren we in het brein (en gaat zo ook live mee); de rest is alleen live.
+            switch (type) {
+                case "agent.action" -> runs.addEvent(job.run().id(), job.step().id(), "agent.action", data, 0, 0, BigDecimal.ZERO);
+                case "agent.text" -> runs.addEvent(job.run().id(), job.step().id(), "agent.message", data, 0, 0, BigDecimal.ZERO);
+                default -> flow.publish(type, job.run().id(), job.step().id(), data);
+            }
+        };
+        live.onEvent("agent.started", mapper.createObjectNode().put("requestedModel", choice.model())
+                .put("modelTier", choice.tier()).put("modelReason", choice.reason()).put("workDir", job.home().toString()));
         AgentResult result = agent.run(new AgentRequest(job.dir(), skills.load(phase.skill()), prompt,
-                properties.model(), properties.maxBudgetUsd()));
+                choice.model(), properties.maxBudgetUsd(), live, choice.env()));
         ObjectNode payload = mapper.createObjectNode().put("phase", phase.name()).put("agent", phase.agent())
-                .put("success", result.success()).put("knowledgeItems", hits.size());
+                .put("success", result.success()).put("knowledgeItems", hits.size())
+                .put("workDir", job.home().toString()).put("modelTier", choice.tier()).put("modelReason", choice.reason());
         if (result.model() != null) {
             payload.put("model", result.model());
         }

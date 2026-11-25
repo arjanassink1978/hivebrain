@@ -77,4 +77,28 @@ public class GitRepo {
     public String diffSince(String baseSha) {
         return git("diff", baseSha, "HEAD");
     }
+
+    /** Maakt een tweede werkmap op een eigen branch, zodat een agent daar kan werken zonder deze map te raken. */
+    public void addWorktree(Path path, String branch, String baseBranch) {
+        git("worktree", "add", "-B", branch, path.toString(), baseBranch);
+    }
+
+    public void removeWorktree(Path path) {
+        git("worktree", "remove", "--force", path.toString());
+    }
+
+    public void deleteBranch(String branch) {
+        git("branch", "-D", branch);
+    }
+
+    /** Voegt een branch samen in de huidige. Bij een conflict wordt de merge afgebroken en volgt false. */
+    public boolean merge(String branch, String message) {
+        var result = ProcessRunner.run(dir, TIMEOUT, "git", "-c", "user.name=Hivebrain", "-c",
+                "user.email=hivebrain@localhost", "merge", "--no-ff", "-m", message, branch);
+        if (result.ok()) {
+            return true;
+        }
+        ProcessRunner.run(dir, TIMEOUT, "git", "merge", "--abort");
+        return false;
+    }
 }

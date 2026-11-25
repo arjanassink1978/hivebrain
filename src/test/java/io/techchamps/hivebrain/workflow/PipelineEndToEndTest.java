@@ -56,6 +56,7 @@ class PipelineEndToEndTest {
     static void repository(DynamicPropertyRegistry registry) throws IOException {
         repoDir = Files.createTempDirectory("hivebrain-sample");
         registry.add("hivebrain.repositories.sample", () -> repoDir.toString());
+        registry.add("hivebrain.workflow.parallel-planning", () -> "false");   // deze test loopt de vaste volgorde
     }
 
     @Autowired DatabaseReset reset;

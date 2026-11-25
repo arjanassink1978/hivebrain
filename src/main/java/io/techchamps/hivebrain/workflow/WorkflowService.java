@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 
 import java.nio.file.Path;
 import java.util.Iterator;
+import java.util.List;
 import java.util.UUID;
 
 /** Menselijke besluiten over een stap: goedkeuren, afkeuren, of een vastgelopen stap loslaten. */
@@ -27,24 +28,53 @@ public class WorkflowService {
     private final WorkflowEngine engine;
     private final WorkflowProperties properties;
     private final ObjectMapper mapper;
+    private final ExecutionPlanner planner;
 
     public WorkflowService(RunService runs, ProjectService projects, LocalRepositories localRepositories,
-                           WorkflowEngine engine, WorkflowProperties properties, ObjectMapper mapper) {
+                           WorkflowEngine engine, WorkflowProperties properties, ObjectMapper mapper,
+                           ExecutionPlanner planner) {
         this.runs = runs;
         this.projects = projects;
         this.localRepositories = localRepositories;
         this.engine = engine;
         this.properties = properties;
         this.mapper = mapper;
+        this.planner = planner;
     }
 
+    /** De eerste openstaande actie van een run; zie {@link #nextAll} bij parallelle fasen. */
     public NextAction next(UUID runId) {
+        return nextAll(runId).getFirst();
+    }
+
+    /** Wat er per fase moet gebeuren: bij een parallel plan kunnen meerdere fasen tegelijk openstaan. */
+    public List<NextAction> nextAll(UUID runId) {
         Run run = runs.getRun(runId);
         if (run.status() == RunStatus.COMPLETED) {
-            return new NextAction(NextAction.Type.COMPLETE, null, 0, null, "De run is voltooid");
+            return List.of(new NextAction(NextAction.Type.COMPLETE, null, 0, null, "De run is voltooid"));
         }
         Project project = projects.get(run.projectId());
-        return engine.decide(runs.detail(runId).steps(), project.thresholds().maxAttempts());
+        return engine.decideStage(runs.detail(runId).steps(), project.thresholds().maxAttempts(),
+                Plan.fromJson(runs.plan(runId)));
+    }
+
+    /**
+     * Bevestigt het voorgestelde plan, of kiest ervoor alles na elkaar te doen. Pas daarna start er iets parallel.
+     */
+    public Plan confirmPlan(UUID runId, boolean parallel, String comment) {
+        Plan proposal = Plan.fromJson(runs.plan(runId));
+        if (proposal == null || proposal.confirmed()) {
+            throw new IllegalStateException("Deze run heeft geen voorstel dat bevestiging nodig heeft");
+        }
+        Plan chosen = parallel ? proposal.confirm()
+                : Plan.sequential("Gekozen om na elkaar te werken (voorstel was " + proposal.describe() + ")");
+        runs.setPlan(runId, chosen.toJson(mapper));
+        ObjectNode payload = chosen.toJson(mapper).put("parallel", parallel);
+        if (comment != null && !comment.isBlank()) {
+            payload.put("comment", comment);
+        }
+        runs.addEvent(runId, null, "plan.confirmed", payload, 0, 0, java.math.BigDecimal.ZERO);
+        return chosen;
     }
 
     /** Keurt een stap goed. Na de laatste fase wordt de run voltooid; optioneel wordt de branch gepusht. */
@@ -53,6 +83,9 @@ public class WorkflowService {
         Step approved = runs.updateStep(stepId, StepStatus.APPROVED, null, decision(true, comment), null);
         if (properties.pushOnApprove()) {
             push(runs.getRun(step.runId()), approved);
+        }
+        if (step.phase().equals(Phase.DESIGN.name()) && properties.parallelPlanning() && runs.plan(step.runId()) == null) {
+            planner.propose(step.runId());   // een voorstel; parallel gaat pas door na confirm_plan
         }
         if (next(step.runId()).type() == NextAction.Type.COMPLETE) {
             runs.finish(step.runId(), RunStatus.COMPLETED);

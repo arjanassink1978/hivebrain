@@ -286,3 +286,15 @@ of UI kan er later weer bovenop.
   de taakqueue volgen later; de gate draait nu gewoon `mvn test`.
 - Een stap die op de achtergrond draait gaat verloren als de installatie stopt; laat hem dan los met `abandon`.
 - Docker Engine 29 weigert de oude API-versie van Testcontainers 1.x; de pom zet daarom `api.version=1.44` voor de tests.
+
+## Live visualisatie
+
+Open `http://127.0.0.1:8080/flow` tijdens of na een run. `bin/hivebrain-start` toont deze URL bij elke start (ook in de
+melding van Claude Code bij het openen van de repository); met `HIVEBRAIN_FLOW_OPEN=on` opent hij bij een verse start ook
+in je browser. Je ziet de orchestrator en de agents bewegen, met model, tokens en
+kosten per fase, en per agent wat hij deed: gelezen en gewijzigde bestanden (met diff), commando's en resultaten, en wat
+hij erbij zei. Alles staat in `run_events`, dus de laatste 10 runs zijn terug te zien, ook na een herstart.
+
+Dubbelklik een bestand of de orchestrator in de graph, of kies "openen" in het logboek, om de bestanden in je IDE te
+openen. Het commando stel je in met `hivebrain.flow.open-command` (of `HIVEBRAIN_FLOW_OPEN_COMMAND`, standaard `code`; val
+terug op `open`). Alleen mappen waarin een agent werkte of die in `hivebrain.repositories` staan kunnen worden geopend.

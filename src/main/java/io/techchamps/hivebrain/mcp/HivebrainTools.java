@@ -20,6 +20,7 @@ import io.techchamps.hivebrain.run.RunModels.StepStatus;
 import io.techchamps.hivebrain.run.RunService;
 import io.techchamps.hivebrain.workflow.NextAction;
 import io.techchamps.hivebrain.workflow.PhaseExecutor;
+import io.techchamps.hivebrain.workflow.Plan;
 import io.techchamps.hivebrain.workflow.WorkflowService;
 import org.springframework.stereotype.Component;
 
@@ -93,8 +94,17 @@ public class HivebrainTools {
                                 "runId", "string", "Id van de run",
                                 "path", "string", PATH_HELP),
                         this::executeNext),
+                new McpTool("confirm_plan",
+                        "Hivebrain stelde na het ontwerp een uitvoeringsplan voor waarin fasen tegelijk draaien (bijvoorbeeld "
+                                + "code en API-tests). Bevestig het met parallel true, of kies met parallel false om alles na "
+                                + "elkaar te doen. Doe dit pas nadat de gebruiker het voorstel heeft gezien en heeft gekozen.",
+                        schema(mapper, new String[]{"runId", "parallel"},
+                                "runId", "string", "Id van de run",
+                                "parallel", "boolean", "true = het voorstel uitvoeren, false = alles na elkaar",
+                                "comment", "string", "Optionele opmerking"),
+                        this::confirmPlan),
                 new McpTool("approve",
-                        "Keur de fase goed die op goedkeuring wacht. Doe dit pas nadat de gebruiker het resultaat heeft "
+                        "Keur de fase goed die op goedkeuring wacht (bij parallelle fasen allemaal tegelijk). Doe dit pas nadat de gebruiker het resultaat heeft "
                                 + "gezien en akkoord is. Na de laatste fase wordt de run voltooid.",
                         schema(mapper, new String[]{"runId"},
                                 "runId", "string", "Id van de run",
@@ -249,9 +259,15 @@ public class HivebrainTools {
         if (!run.projectId().equals(match.project().id())) {
             throw new IllegalArgumentException("Deze run hoort bij een ander project dan de repository waarin je zit");
         }
-        Step step = executor.start(run.id(), match.repository(), match.root());
-        return "Fase " + step.phase() + " (poging " + step.attempt() + ") is gestart op de achtergrond door agent "
-                + step.agent() + ". Vraag status om de uitkomst te zien.";
+        List<Step> started = executor.startAll(run.id(), match.repository(), match.root());
+        if (started.size() == 1) {
+            Step step = started.getFirst();
+            return "Fase " + step.phase() + " (poging " + step.attempt() + ") is gestart op de achtergrond door agent "
+                    + step.agent() + ". Vraag status om de uitkomst te zien.";
+        }
+        return "Parallel gestart op de achtergrond, elk in een eigen werkmap: "
+                + String.join(", ", started.stream().map(s -> s.phase() + " (agent " + s.agent() + ")").toList())
+                + ". Daarna worden ze samengevoegd en gecontroleerd. Vraag status om de uitkomst te zien.";
     }
 
     private enum Decision { APPROVE, REJECT, ABANDON }
@@ -261,20 +277,38 @@ public class HivebrainTools {
         String comment = optional(args, "comment");
         RunDetail detail = runs.detail(runId);
         StepStatus wanted = decision == Decision.ABANDON ? StepStatus.RUNNING : StepStatus.WAITING_FOR_APPROVAL;
-        Step step = detail.steps().stream().filter(s -> s.status() == wanted).findFirst()
-                .orElseThrow(() -> new IllegalStateException(decision == Decision.ABANDON
-                        ? "Deze run heeft geen lopende fase om los te laten"
-                        : "Deze run heeft geen fase die op goedkeuring wacht. " + workflow.next(runId).message()));
-        switch (decision) {
-            case APPROVE -> workflow.approve(step.id(), comment);
-            case REJECT -> workflow.reject(step.id(), comment);
-            case ABANDON -> workflow.abandon(step.id(), comment);
+        List<Step> steps = detail.steps().stream().filter(s -> s.status() == wanted).toList();
+        if (steps.isEmpty()) {
+            throw new IllegalStateException(decision == Decision.ABANDON
+                    ? "Deze run heeft geen lopende fase om los te laten"
+                    : "Deze run heeft geen fase die op goedkeuring wacht. " + workflow.next(runId).message());
         }
+        // Bij parallelle fasen gaat het besluit over de hele groep die nu wacht.
+        for (Step step : steps) {
+            switch (decision) {
+                case APPROVE -> workflow.approve(step.id(), comment);
+                case REJECT -> workflow.reject(step.id(), comment);
+                case ABANDON -> workflow.abandon(step.id(), comment);
+            }
+        }
+        String phases = String.join(", ", steps.stream().map(Step::phase).toList());
         return switch (decision) {
-            case APPROVE -> "Fase " + step.phase() + " goedgekeurd. " + workflow.next(runId).message();
-            case REJECT -> "Fase " + step.phase() + " afgekeurd. " + workflow.next(runId).message();
-            case ABANDON -> "Fase " + step.phase() + " losgelaten. " + workflow.next(runId).message();
+            case APPROVE -> "Fase " + phases + " goedgekeurd. " + nextMessage(runId);
+            case REJECT -> "Fase " + phases + " afgekeurd. " + nextMessage(runId);
+            case ABANDON -> "Fase " + phases + " losgelaten. " + nextMessage(runId);
         };
+    }
+
+    private String confirmPlan(JsonNode args) {
+        Plan plan = workflow.confirmPlan(uuid(required(args, "runId")), args.path("parallel").asBoolean(false),
+                optional(args, "comment"));
+        return (plan.parallel() ? "Plan bevestigd: " : "Alles gaat na elkaar: ") + plan.describe()
+                + ". Gebruik execute_next om verder te gaan.";
+    }
+
+    /** De boodschap over wat er nu volgt, met bij een voorstel ook de vraag aan de gebruiker. */
+    private String nextMessage(UUID runId) {
+        return String.join(" ", workflow.nextAll(runId).stream().map(NextAction::message).toList());
     }
 
     private String showArtifact(JsonNode args) {
@@ -355,11 +389,21 @@ public class HivebrainTools {
     // ---- hulpmiddelen ----
 
     private String describe(Run run, boolean withSteps) {
-        NextAction next = workflow.next(run.id());
+        List<NextAction> actions = workflow.nextAll(run.id());
+        // Zolang een fase nog loopt is de run BUSY, ook als een parallelle fase al klaar is (hivebrain-wait leest dit).
+        NextAction next = actions.stream().filter(a -> a.type() == NextAction.Type.BUSY).findFirst().orElse(actions.getFirst());
         StringBuilder sb = new StringBuilder("Run \"").append(run.title()).append("\"\n")
                 .append("  runId: ").append(run.id()).append("\n  status: ").append(run.status())
                 .append("\n  branch: ").append(run.branch()).append("\n  volgende: ").append(next.type()).append(" - ")
                 .append(next.message()).append('\n');
+        if (actions.size() > 1) {
+            sb.append("  parallel: ").append(String.join(", ", actions.stream()
+                    .map(a -> a.phase() + "=" + a.type()).toList())).append('\n');
+        }
+        Plan plan = Plan.fromJson(runs.plan(run.id()));
+        if (plan != null) {
+            sb.append("  plan: ").append(plan.describe()).append(plan.confirmed() ? "" : " (voorstel, wacht op bevestiging)").append('\n');
+        }
         List<Step> steps = runs.detail(run.id()).steps();
         if (!steps.isEmpty()) {
             Step last = steps.getLast();

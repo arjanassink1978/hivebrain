@@ -15,6 +15,7 @@ import io.techchamps.hivebrain.run.RunModels.Step;
 import io.techchamps.hivebrain.run.RunModels.StepStatus;
 import io.techchamps.hivebrain.run.RunModels.Totals;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -42,13 +43,15 @@ public class RunService {
     private final JdbcClient jdbc;
     private final ObjectMapper mapper;
     private final ProjectService projects;
+    private final ApplicationEventPublisher publisher;
     private final String user;
 
     public RunService(JdbcClient jdbc, ObjectMapper mapper, ProjectService projects,
-                      @Value("${hivebrain.user}") String user) {
+                      ApplicationEventPublisher publisher, @Value("${hivebrain.user}") String user) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.projects = projects;
+        this.publisher = publisher;
         this.user = user;
     }
 
@@ -120,6 +123,13 @@ public class RunService {
                 .toList();
     }
 
+    /** De mappen waarin agents hebben gewerkt (uit de agent-aanroepen); de visualisatie opent hier bestanden uit. */
+    public List<String> workDirs() {
+        return jdbc.sql("SELECT DISTINCT payload->>'workDir' FROM run_events "
+                        + "WHERE type = 'agent.call' AND payload->>'workDir' IS NOT NULL")
+                .query(String.class).list();
+    }
+
     public RunDetail detail(UUID runId) {
         Run run = getRun(runId);
         List<Step> steps = jdbc.sql("SELECT " + STEP_COLUMNS + " FROM workflow_steps WHERE run_id = :run ORDER BY started_at, attempt")
@@ -142,8 +152,17 @@ public class RunService {
 
     @Transactional
     public Step startStep(UUID runId, String phase, String agent) {
+        return startStep(runId, phase, agent, false);
+    }
+
+    /**
+     * Start een stap. Met {@code concurrent} mag er een andere fase open staan (parallelle fasen uit het plan); zonder
+     * mag er geen enkele stap open staan.
+     */
+    @Transactional
+    public Step startStep(UUID runId, String phase, String agent, boolean concurrent) {
         Run run = requireRunning(runId);
-        findOpenStep(runId).ifPresent(open -> {
+        (concurrent ? findOpenStep(runId, phase) : findOpenStep(runId)).ifPresent(open -> {
             throw openStepConflict(runId, open);
         });
         int attempt = jdbc.sql("SELECT count(*) FROM workflow_steps WHERE run_id = :run AND phase = :phase")
@@ -259,7 +278,32 @@ public class RunService {
                         + "AND status IN ('RUNNING', 'WAITING_FOR_APPROVAL')")
                 .param("run", runId)
                 .query(stepMapper())
+                .list().stream().findFirst();
+    }
+
+    private Optional<Step> findOpenStep(UUID runId, String phase) {
+        return jdbc.sql("SELECT " + STEP_COLUMNS + " FROM workflow_steps WHERE run_id = :run AND phase = :phase "
+                        + "AND status IN ('RUNNING', 'WAITING_FOR_APPROVAL')")
+                .param("run", runId)
+                .param("phase", phase)
+                .query(stepMapper())
                 .optional();
+    }
+
+    /** Het uitvoeringsplan van de run, of null zolang er geen is. */
+    public JsonNode plan(UUID runId) {
+        String json = jdbc.sql("SELECT plan::text FROM workflow_runs WHERE id = :id").param("id", runId)
+                .query(String.class).optional().orElse(null);
+        try {
+            return json == null ? null : mapper.readTree(json);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("Onleesbaar plan voor run " + runId, e);
+        }
+    }
+
+    public void setPlan(UUID runId, JsonNode plan) {
+        jdbc.sql("UPDATE workflow_runs SET plan = :plan::jsonb WHERE id = :id")
+                .param("plan", Rows.toJson(mapper, plan)).param("id", runId).update();
     }
 
     private static IllegalStateException openStepConflict(UUID runId, Step open) {
@@ -305,7 +349,7 @@ public class RunService {
 
     private Event logEvent(UUID runId, UUID stepId, String type, JsonNode payload,
                            int inputTokens, int outputTokens, BigDecimal costUsd) {
-        return jdbc.sql("INSERT INTO run_events (run_id, step_id, type, payload, input_tokens, output_tokens, cost_usd) "
+        Event event = jdbc.sql("INSERT INTO run_events (run_id, step_id, type, payload, input_tokens, output_tokens, cost_usd) "
                         + "VALUES (:run, :step, :type, :payload::jsonb, :in, :out, :cost) RETURNING " + EVENT_COLUMNS)
                 .param("run", runId)
                 .param("step", stepId)
@@ -316,6 +360,8 @@ public class RunService {
                 .param("cost", costUsd)
                 .query(eventMapper())
                 .single();
+        publisher.publishEvent(new RunEventLogged(event));
+        return event;
     }
 
     private RowMapper<Run> runMapper() {

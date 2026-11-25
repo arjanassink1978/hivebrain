@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hivebrain Flow</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #131825; --panel2: #1a2133; --line: #2a3350; --text: #e6e9f2; --dim: #8b93ad;
+    --blue: #4da3ff; --amber: #ffb84d; --green: #3ddc97; --red: #ff6b6b; --violet: #a78bfa; --cyan: #7dd3fc;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  header { display: flex; align-items: center; gap: 24px; padding: 14px 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  h1 { font-size: 16px; margin: 0; letter-spacing: .5px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); display: inline-block; margin-right: 6px; }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .stat { display: flex; flex-direction: column; }
+  .stat b { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .6px; }
+  .spacer { flex: 1; }
+  #tabs { display: flex; gap: 8px; padding: 12px 24px 0; flex-wrap: wrap; }
+  .tab { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; color: var(--dim); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab.active { color: var(--text); border-color: var(--blue); }
+  main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; padding: 16px 24px 24px; }
+  @media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--dim); margin: 0 0 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .wide { grid-column: 1 / -1; }
+  #stage { position: relative; height: 470px; border-radius: 8px; background: radial-gradient(ellipse at center, #121a2c 0%, #0d121d 70%); overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .legend { display: flex; gap: 14px; color: var(--dim); font-size: 11px; text-transform: none; letter-spacing: 0; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+  #log { height: 560px; overflow-y: auto; font-size: 13px; }
+  .phasehead { position: sticky; top: 0; background: var(--panel); color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .8px; padding: 8px 0 4px; border-bottom: 1px solid var(--line); z-index: 1; }
+  .entry { border-bottom: 1px solid #1d2438; padding: 6px 0; }
+  .entry .top { display: flex; gap: 8px; align-items: baseline; cursor: default; }
+  .entry.expandable .top { cursor: pointer; }
+  .entry time { color: var(--dim); font: 11px ui-monospace, Menlo, monospace; flex: none; }
+  .tag { flex: none; font: 600 11px ui-monospace, Menlo, monospace; padding: 1px 7px; border-radius: 5px; background: #20293f; }
+  .head { font: 12px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; min-width: 0; flex: 1; }
+  .err { color: var(--red); } .ok { color: var(--green); } .dim { color: var(--dim); }
+  .msg { color: #cdd3e6; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; padding-left: 4px; border-left: 2px solid var(--line); margin: 2px 0 2px 2px; }
+  .step { color: var(--amber); font-size: 12px; }
+  .detail { margin: 6px 0 4px 0; background: #0d121d; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+  .detail .lbl { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .8px; display: block; margin-top: 6px; }
+  .detail .lbl:first-child { margin-top: 0; }
+  .add { color: var(--green); background: #10261c; display: block; } .del { color: var(--red); background: #2a1417; display: block; }
+  .pending .head::after { content: ' ...'; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { text-align: right; padding: 6px 6px; border-bottom: 1px solid #1d2438; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--dim); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; }
+  tr.sel td { background: #202a42; } tr.clickable { cursor: pointer; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 11px; border: 1px solid var(--line); color: var(--dim); }
+  .pill.RUNNING { color: var(--blue); border-color: var(--blue); } .pill.WAITING_FOR_APPROVAL { color: var(--amber); border-color: var(--amber); }
+  .pill.APPROVED { color: var(--green); border-color: var(--green); } .pill.FAILED, .pill.REJECTED { color: var(--red); border-color: var(--red); }
+  .tablewrap { overflow-x: auto; }
+  button.link { background: none; border: 0; color: var(--blue); cursor: pointer; font: inherit; padding: 0; text-transform: none; letter-spacing: 0; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #2a1417; border: 1px solid var(--red); color: var(--text); padding: 8px 14px; border-radius: 8px; display: none; z-index: 5; }
+  #toast.ok { background: #10261c; border-color: var(--green); }
+  #plan { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); font-size: 13px; }
+  #plan.proposal { border-color: var(--amber); }
+  #plan b { font-family: ui-monospace, Menlo, monospace; font-weight: 600; }
+  .open { color: var(--blue); cursor: pointer; flex: none; font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="conn" class="dot"></span>Hivebrain Flow</h1>
+  <div class="stat"><b id="t-in">0</b><span>input tokens</span></div>
+  <div class="stat"><b id="t-out">0</b><span>output tokens</span></div>
+  <div class="stat"><b id="t-cache">0</b><span>cache tokens</span></div>
+  <div class="stat"><b id="t-cost">$0.00</b><span>kosten</span></div>
+  <div class="stat"><b id="t-models">-</b><span>model</span></div>
+  <div class="stat"><b id="t-actions">0</b><span>acties</span></div>
+  <div class="spacer"></div>
+  <div class="stat"><b id="t-active">0</b><span>agents actief</span></div>
+</header>
+<div id="tabs"></div>
+<main>
+  <section class="card wide">
+    <h2>Hivebrain en agents <button class="link" id="open-repo" hidden>repository openen in IDE</button>
+      <span class="legend">
+        <span><i style="background:var(--blue)"></i>lezen</span>
+        <span><i style="background:var(--amber)"></i>aanpassen</span>
+        <span><i style="background:var(--green)"></i>nieuw bestand</span>
+        <span><i style="background:var(--violet)"></i>commando</span>
+        <span><i style="background:var(--cyan)"></i>zoeken</span>
+      </span>
+    </h2>
+    <div id="plan" hidden></div>
+    <div id="stage"><canvas id="cv"></canvas></div>
+  </section>
+  <section class="card">
+    <h2>Wat de agents deden <span id="log-scope" class="dim" style="text-transform:none;letter-spacing:0"></span>
+      <button class="link" id="clear-filter" hidden>filter wissen</button></h2>
+    <div id="log"></div>
+  </section>
+  <section class="card">
+    <h2>Per fase</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Fase</th><th>Model</th><th>Status</th><th>#</th><th>Input</th><th>Output</th><th>Cache</th><th>Kosten</th><th>Acties</th><th>Duur</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+</main>
+<div id="toast"></div>
+<script>
+const PHASES = ['DESIGN', 'CODE', 'UNIT', 'COMPONENT', 'API_FLOW', 'MUTATION'];
+const FILE_TOOLS = new Set(['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+const TOOL_COLOR = { Read: '#4da3ff', Edit: '#ffb84d', MultiEdit: '#ffb84d', NotebookEdit: '#ffb84d', Write: '#3ddc97',
+  Bash: '#a78bfa', Grep: '#7dd3fc', Glob: '#7dd3fc' };
+const STATUS_COLOR = { RUNNING: '#4da3ff', WAITING_FOR_APPROVAL: '#ffb84d', APPROVED: '#3ddc97', FAILED: '#ff6b6b', REJECTED: '#ff6b6b' };
+const FILE_RANK = { Read: 1, Edit: 2, MultiEdit: 2, NotebookEdit: 2, Write: 3 };
+
+const runs = new Map();
+let selected = null, selectedPhase = null, lastSeq = 0;
+const seenEvents = new Set();
+const expanded = new Set();
+
+const $ = id => document.getElementById(id);
+const fmt = n => Math.round(n).toLocaleString('nl-NL');
+const money = n => '$' + n.toFixed(n < 1 ? 3 : 2);
+const short = m => (m || '').replace(/^claude-/, '').replace(/-\d{8}$/, '');
+const fmtDur = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const base = p => String(p || '').split('/').filter(Boolean).pop() || String(p);
+const first = s => String(s || '').split('\n')[0];
+
+/* ================= data ================= */
+function newPhase(name) {
+  return { name, agent: null, status: null, attempt: 0, model: null, stepId: null, startedAt: null, finishedAt: null,
+    done: { in: 0, out: 0, cache: 0, cost: 0 }, live: new Map(), actions: 0 };
+}
+function runState(id) {
+  if (!runs.has(id)) {
+    const phases = {}; PHASES.forEach(p => phases[p] = newPhase(p));
+    runs.set(id, { id, title: '', project: '', branch: '', status: 'RUNNING', phases, log: [], pending: new Map(), workDir: null, plan: null });
+  }
+  return runs.get(id);
+}
+const liveSum = p => { let i = 0, o = 0, c = 0; for (const u of p.live.values()) { i += u.in; o += u.out; c += u.cache; } return { in: i, out: o, cache: c }; };
+const totalsOf = p => { const l = liveSum(p); return { in: p.done.in + l.in, out: p.done.out + l.out, cache: p.done.cache + l.cache, cost: p.done.cost }; };
+
+function applyStep(r, s) {
+  const p = r.phases[s.phase]; if (!p) return;
+  if (p.stepId && p.stepId !== s.id && p.attempt > s.attempt) return;
+  if (p.stepId !== s.id) { p.done = { in: 0, out: 0, cache: 0, cost: 0 }; p.live.clear(); p.actions = 0; }
+  p.stepId = s.id; p.agent = s.agent; p.status = s.status; p.attempt = s.attempt;
+  p.startedAt = s.startedAt ? Date.parse(s.startedAt) : null;
+  p.finishedAt = s.finishedAt ? Date.parse(s.finishedAt) : null;
+}
+
+function ingestState(list) {
+  for (const item of list) {
+    const r = runState(item.run.id);
+    r.title = item.run.title; r.project = item.project; r.branch = item.run.branch; r.status = item.run.status;
+    for (const s of item.steps) applyStep(r, s);
+    for (const e of item.events) {
+      applyEvent(r, { id: e.id, stepId: e.stepId, type: e.type, payload: e.payload, in: e.inputTokens, out: e.outputTokens,
+        cost: Number(e.costUsd), at: Date.parse(e.occurredAt) }, false);
+    }
+  }
+}
+
+/* Verwerkt een vastgelegde gebeurtenis, uit de opgeslagen runs (live=false) of uit de stroom (live=true). */
+function applyEvent(r, ev, live) {
+  if (ev.id != null) { if (seenEvents.has(ev.id)) return; seenEvents.add(ev.id); }
+  const t = ev.type, pl = ev.payload || {};
+  const phaseOf = () => r.phases[pl.phase];
+  if (t === 'agent.call') {
+    const p = phaseOf(); if (!p) return;
+    p.live.clear();
+    p.done.in += ev.in; p.done.out += ev.out; p.done.cost += ev.cost;
+    if (pl.model) p.model = pl.model;
+    if (pl.workDir) r.workDir = pl.workDir;
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'done', ok: pl.success,
+      text: (pl.success ? 'klaar' : 'mislukt') + ' · ' + fmt(ev.in) + ' in / ' + fmt(ev.out) + ' uit · ' + money(ev.cost) + (pl.error ? ' · ' + first(pl.error) : '') });
+    if (live) graphReturn(r, pl.phase);
+  } else if (t === 'agent.action') {
+    const p = phaseOf(); if (p) p.actions++;
+    r.pending.delete(pl.toolId);
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'action', tool: pl.tool, input: pl.input || {}, result: pl.result || '', error: !!pl.error });
+    if (live) graphActionDone(r, pl);
+    else graphFileSeed(r, pl);
+  } else if (t === 'agent.message') {
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'message', text: pl.text });
+  } else if (t === 'plan.proposed' || t === 'plan.confirmed') {
+    r.plan = { stages: pl.stages || [], reason: pl.reason || '', confirmed: t === 'plan.confirmed' || !!pl.confirmed };
+    pushLog(r, { at: ev.at, phase: null, kind: 'step', text: (t === 'plan.proposed' ? 'voorstel: ' : 'plan bevestigd: ') + planText(r.plan) });
+  } else if (t === 'run.started') {
+    pushLog(r, { at: ev.at, phase: null, kind: 'step', text: 'run gestart' });
+  } else if (t === 'run.finished') {
+    r.status = pl.status; pushLog(r, { at: ev.at, phase: null, kind: 'step', text: 'run ' + pl.status });
+  } else if (t.startsWith('step.')) {
+    const p = pl.phase ? r.phases[pl.phase] : Object.values(r.phases).find(x => x.stepId === ev.stepId);
+    if (live && p) {
+      if (t === 'step.started') { p.status = 'RUNNING'; p.stepId = ev.stepId; p.attempt = pl.attempt; p.agent = pl.agent; p.startedAt = ev.at; p.finishedAt = null; p.actions = 0; }
+      else { p.status = pl.status; if (['APPROVED', 'FAILED', 'REJECTED'].includes(pl.status)) p.finishedAt = ev.at; }
+    }
+    const gate = pl.gateOutcome && pl.gateOutcome.summary ? ' · ' + first(pl.gateOutcome.summary) : '';
+    pushLog(r, { at: ev.at, phase: p ? p.name : null, kind: 'step', text: (p ? p.name + ' ' : '') + t.replace('step.', '') + (pl.attempt ? ' (poging ' + pl.attempt + ')' : '') + gate });
+  }
+}
+const planText = plan => plan.stages.map(st => st.join(' | ')).join(' → ');
+function renderPlan() {
+  const box = $('plan'), r = runs.get(selected), plan = r && r.plan;
+  const parallel = plan && plan.stages.some(st => st.length > 1);
+  if (!plan || !parallel) { box.hidden = true; return; }
+  box.hidden = false; box.className = plan.confirmed ? '' : 'proposal'; box.replaceChildren();
+  const b = document.createElement('b'); b.textContent = planText(plan);
+  box.append(plan.confirmed ? 'Parallel plan: ' : 'Voorstel, wacht op bevestiging (confirm_plan): ', b, document.createTextNode(plan.reason ? ' · ' + plan.reason : ''));
+}
+function pushLog(r, entry) { r.log.push(entry); if (r.log.length > 1500) r.log.shift(); }
+
+/* Live-alleen gebeurtenissen: model, tokens per beurt en het begin van een tool-aanroep. */
+function onFlow(m) {
+  if (m.seq <= lastSeq) return;
+  lastSeq = m.seq;
+  if (!m.runId) return;
+  const d = m.data, at = Date.parse(m.at), r = runState(m.runId);
+  const p = d.phase ? r.phases[d.phase] : null;
+  switch (m.type) {
+    case 'agent.started':
+      if (d.workDir) r.workDir = d.workDir;
+      if (p) {
+        p.live.clear(); p.status = 'RUNNING';
+        if (m.stepId && p.stepId !== m.stepId) { p.stepId = m.stepId; p.agent = d.agent; p.done = { in: 0, out: 0, cache: 0, cost: 0 }; p.actions = 0; p.startedAt = at; p.attempt++; }
+      }
+      pushLog(r, { at, phase: d.phase, kind: 'step', text: d.agent + ' gestart · ' + short(d.requestedModel) + (d.modelTier ? ' (' + d.modelTier.toLowerCase() + ': ' + d.modelReason + ')' : '') });
+      graphSend(r, d.phase); break;
+    case 'agent.init': if (p) p.model = d.model; pushLog(r, { at, phase: d.phase, kind: 'step', text: 'model ' + d.model }); break;
+    case 'agent.usage':
+      if (!p) break;
+      if (d.model) p.model = d.model;
+      p.live.set(d.messageId || ('m' + m.seq), { in: d.inputTokens, out: d.outputTokens, cache: d.cacheReadTokens + d.cacheCreationTokens });
+      break;
+    case 'agent.tool':
+      r.pending.set(d.toolId, { at, phase: d.phase, tool: d.tool, detail: d.detail });
+      graphTool(r, d); break;
+    case 'run.event':
+      applyEvent(r, { id: d.eventId, stepId: m.stepId, type: d.eventType, payload: d.payload, in: d.inputTokens, out: d.outputTokens,
+        cost: Number(d.costUsd), at }, true); break;
+  }
+  if (r.id === selected) { renderLog(); renderRows(); renderPlan(); }
+  updateHeader(); updateOpenButton();
+}
+
+/* ================= graph (canvas + krachten) ================= */
+const cv = $('cv'), ctx = cv.getContext('2d');
+const G = { nodes: [], byId: new Map(), links: [], particles: [], w: 0, h: 0, runId: null, pendingNodes: new Map() };
+
+function resize() {
+  const r = $('stage').getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  G.w = r.width; G.h = r.height;
+  cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  layoutPinned();
+}
+function layoutPinned() {
+  const cx = G.w / 2, cy = G.h / 2, rx = Math.min(G.w * 0.33, 420), ry = Math.min(G.h * 0.30, 150);
+  const o = G.byId.get('orch'); if (o) { o.x = cx; o.y = cy; }
+  PHASES.forEach((n, i) => {
+    const node = G.byId.get('phase:' + n); if (!node) return;
+    const a = -Math.PI / 2 + i * (2 * Math.PI / PHASES.length);
+    node.x = cx + rx * Math.cos(a); node.y = cy + ry * Math.sin(a);
+  });
+}
+function addNode(n) {
+  Object.assign(n, { vx: 0, vy: 0, born: performance.now(), flash: 0 });
+  G.nodes.push(n); G.byId.set(n.id, n); return n;
+}
+function link(a, b, rest) { G.links.push({ a, b, rest }); }
+function graphReset(r) {
+  G.nodes = []; G.byId = new Map(); G.links = []; G.particles = []; G.pendingNodes = new Map(); G.runId = r ? r.id : null;
+  if (!r) return;
+  addNode({ id: 'orch', type: 'orch', pinned: true, r: 34 });
+  PHASES.forEach(n => { addNode({ id: 'phase:' + n, type: 'phase', phase: n, pinned: true, r: 27 }); link('orch', 'phase:' + n, 0); });
+  layoutPinned();
+  for (const e of r.log) if (e.kind === 'action') graphFileSeed(r, { phase: e.phase, tool: e.tool, input: e.input, error: e.error }, true);
+}
+function ensureFile(phase, path, tool, animate) {
+  const id = 'file:' + phase + ':' + path;
+  let n = G.byId.get(id);
+  if (!n) {
+    const pn = G.byId.get('phase:' + phase); if (!pn) return null;
+    const ang = Math.random() * Math.PI * 2;
+    n = addNode({ id, type: 'file', path, label: base(path), phase, r: 7, x: pn.x + Math.cos(ang) * 40, y: pn.y + Math.sin(ang) * 40, rank: 0, count: 0 });
+    link('phase:' + phase, id, 62);
+  }
+  const rank = FILE_RANK[tool] || 1;
+  if (rank >= n.rank) { n.rank = rank; n.color = TOOL_COLOR[tool]; }
+  n.count++; n.r = Math.min(15, 7 + n.count * 0.8);
+  if (animate) n.flash = performance.now();
+  return n;
+}
+function graphFileSeed(r, pl, force) {
+  if (r.id !== G.runId) return;
+  if (FILE_TOOLS.has(pl.tool) && (pl.input.file_path || pl.input.notebook_path)) ensureFile(pl.phase, pl.input.file_path || pl.input.notebook_path, pl.tool, false);
+}
+function particle(from, to, color, dur = 700) { G.particles.push({ from, to, color, t0: performance.now(), dur }); }
+function graphSend(r, phase) { if (r.id === G.runId) particle('orch', 'phase:' + phase, '#4da3ff', 900); }
+function graphReturn(r, phase) { if (r.id === G.runId) particle('phase:' + phase, 'orch', '#3ddc97', 900); }
+function graphTool(r, d) {
+  if (r.id !== G.runId) return;
+  const color = TOOL_COLOR[d.tool] || '#8b93ad';
+  let n;
+  const path = FILE_TOOLS.has(d.tool) ? d.detail : null;
+  if (path) n = ensureFile(d.phase, path, d.tool, true);
+  else {
+    const pn = G.byId.get('phase:' + d.phase); if (!pn) return;
+    const ang = Math.random() * Math.PI * 2;
+    n = addNode({ id: 'cmd:' + d.toolId, type: 'cmd', label: d.tool + ' ' + first(d.detail).slice(0, 26), color, phase: d.phase, r: 6,
+      x: pn.x + Math.cos(ang) * 30, y: pn.y + Math.sin(ang) * 30, expire: performance.now() + 20000 });
+    link('phase:' + d.phase, n.id, 58);
+  }
+  if (!n) return;
+  G.pendingNodes.set(d.toolId, n.id);
+  particle('phase:' + d.phase, n.id, color, 600);
+}
+function graphActionDone(r, pl) {
+  if (r.id !== G.runId) return;
+  const id = G.pendingNodes.get(pl.toolId); G.pendingNodes.delete(pl.toolId);
+  if (!id || !G.byId.has(id)) return;
+  const n = G.byId.get(id);
+  particle(id, 'phase:' + pl.phase, pl.error ? '#ff6b6b' : '#3ddc97', 600);
+  n.flash = performance.now();
+  if (n.type === 'cmd') n.expire = performance.now() + 6000;
+}
+
+function step() {
+  const now = performance.now();
+  // verlopen commando's weghalen
+  if (G.nodes.some(n => n.expire && n.expire < now)) {
+    const gone = new Set(G.nodes.filter(n => n.expire && n.expire < now).map(n => n.id));
+    G.nodes = G.nodes.filter(n => !gone.has(n.id)); gone.forEach(id => G.byId.delete(id));
+    G.links = G.links.filter(l => !gone.has(l.a) && !gone.has(l.b));
+  }
+  const nodes = G.nodes, orch = G.byId.get('orch');
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i];
+    for (let j = i + 1; j < nodes.length; j++) {
+      const b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+      if (d2 > 14000) continue; if (d2 < 1) { dx = Math.random() - .5; dy = Math.random() - .5; d2 = 1; }
+      const d = Math.sqrt(d2), f = 900 / d2, fx = dx / d * f, fy = dy / d * f;
+      if (!a.pinned) { a.vx += fx; a.vy += fy; } if (!b.pinned) { b.vx -= fx; b.vy -= fy; }
+    }
+  }
+  for (const l of G.links) {
+    const a = G.byId.get(l.a), b = G.byId.get(l.b); if (!a || !b || !l.rest) continue;
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, f = (d - l.rest) * 0.03;
+    if (!b.pinned) { b.vx -= dx / d * f; b.vy -= dy / d * f; }
+  }
+  for (const n of nodes) {
+    if (n.pinned) continue;
+    const pn = G.byId.get('phase:' + n.phase);
+    if (pn && orch) {   // naar buiten duwen, weg van de orchestrator
+      const dx = pn.x - orch.x, dy = pn.y - orch.y, d = Math.hypot(dx, dy) || 1;
+      n.vx += dx / d * 0.05; n.vy += dy / d * 0.05;
+    }
+    n.vx *= 0.82; n.vy *= 0.82; n.x += n.vx; n.y += n.vy;
+    n.x = Math.max(16, Math.min(G.w - 16, n.x)); n.y = Math.max(16, Math.min(G.h - 16, n.y));
+  }
+  G.particles = G.particles.filter(p => now - p.t0 < p.dur);
+}
+
+function draw() {
+  const r = runs.get(selected), now = performance.now();
+  ctx.clearRect(0, 0, G.w, G.h);
+  if (!r) {
+    ctx.fillStyle = '#8b93ad'; ctx.font = '14px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('Nog geen runs. Start een feature met /hivebrain.', G.w / 2, G.h / 2); return;
+  }
+  // verbindingen
+  for (const l of G.links) {
+    const a = G.byId.get(l.a), b = G.byId.get(l.b); if (!a || !b) continue;
+    const pn = b.type === 'phase' ? r.phases[b.phase] : null;
+    const active = pn && pn.status === 'RUNNING';
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = active ? 'rgba(77,163,255,.55)' : 'rgba(80,92,130,.45)'; ctx.lineWidth = active ? 2 : 1;
+    ctx.setLineDash(active ? [6, 6] : []); ctx.lineDashOffset = active ? -now / 60 : 0; ctx.stroke(); ctx.setLineDash([]);
+  }
+  // nodes
+  for (const n of G.nodes) {
+    if (n.type === 'orch') drawOrch(n, r, now);
+    else if (n.type === 'phase') drawPhase(n, r.phases[n.phase], now);
+    else drawLeaf(n, now);
+  }
+  // deeltjes
+  for (const p of G.particles) {
+    const a = G.byId.get(p.from), b = G.byId.get(p.to); if (!a || !b) continue;
+    const t = Math.min(1, (now - p.t0) / p.dur), e = t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    for (let k = 0; k < 5; k++) {
+      const tt = Math.max(0, e - k * 0.03), x = a.x + (b.x - a.x) * tt, y = a.y + (b.y - a.y) * tt;
+      ctx.beginPath(); ctx.arc(x, y, 4.5 - k * .7, 0, 7); ctx.fillStyle = p.color; ctx.globalAlpha = 1 - k * .2; ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+function glow(x, y, rad, color, alpha) {
+  const g = ctx.createRadialGradient(x, y, rad * .3, x, y, rad);
+  g.addColorStop(0, color.replace(')', `,${alpha})`).replace('rgb', 'rgba')); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, rad, 0, 7); ctx.fill();
+}
+function rgb(hex) { const n = parseInt(hex.slice(1), 16); return `rgb(${n >> 16},${(n >> 8) & 255},${n & 255})`; }
+function drawOrch(n, r, now) {
+  const running = r.status === 'RUNNING', pulse = running ? 0.5 + 0.5 * Math.sin(now / 350) : 0;
+  glow(n.x, n.y, 70 + pulse * 14, rgb('#a78bfa'), running ? .35 : .15);
+  ctx.beginPath(); ctx.arc(n.x, n.y, n.r, 0, 7); ctx.fillStyle = '#1b2240'; ctx.fill();
+  ctx.lineWidth = 2.5; ctx.strokeStyle = '#a78bfa'; ctx.stroke();
+  ctx.fillStyle = '#e6e9f2'; ctx.textAlign = 'center'; ctx.font = '600 11px system-ui'; ctx.fillText('HIVEBRAIN', n.x, n.y - 2);
+  ctx.fillStyle = '#8b93ad'; ctx.font = '10px system-ui'; ctx.fillText(r.status.toLowerCase(), n.x, n.y + 11);
+  ctx.fillText(first(r.title).slice(0, 34), n.x, n.y + n.r + 16);
+}
+function drawPhase(n, p, now) {
+  const c = STATUS_COLOR[p.status] || '#4a5578', running = p.status === 'RUNNING';
+  const pulse = running ? 0.5 + 0.5 * Math.sin(now / 300) : 0;
+  if (p.status) glow(n.x, n.y, 52 + pulse * 12, rgb(STATUS_COLOR[p.status] || '#4a5578'), running ? .4 : .14);
+  ctx.beginPath(); ctx.arc(n.x, n.y, n.r + (selectedPhase === n.phase ? 3 : 0), 0, 7);
+  ctx.fillStyle = '#18203a'; ctx.fill(); ctx.lineWidth = running ? 3 : 2; ctx.strokeStyle = c; ctx.stroke();
+  ctx.fillStyle = '#e6e9f2'; ctx.textAlign = 'center'; ctx.font = '600 10px system-ui';
+  ctx.fillText(n.phase.replace('_', ' '), n.x, n.y - 1);
+  ctx.fillStyle = '#8b93ad'; ctx.font = '9px system-ui'; ctx.fillText(p.agent ? p.agent.replace('-agent', '') : '-', n.x, n.y + 10);
+  const t = totalsOf(p);
+  ctx.fillStyle = '#c3c9dc'; ctx.font = '10px system-ui';
+  ctx.fillText((p.model ? short(p.model) : 'nog niet gestart'), n.x, n.y + n.r + 14);
+  ctx.fillStyle = '#8b93ad'; ctx.font = '10px system-ui';
+  if (p.status) ctx.fillText(fmt(t.in + t.cache) + ' in · ' + fmt(t.out) + ' uit · ' + money(t.cost), n.x, n.y + n.r + 27);
+  if (p.actions) { ctx.fillStyle = '#c3c9dc'; ctx.fillText(p.actions + ' acties', n.x, n.y + n.r + 40); }
+}
+function drawLeaf(n, now) {
+  const age = now - n.flash, flash = age < 700 ? 1 - age / 700 : 0;
+  const born = Math.min(1, (now - n.born) / 300), fade = n.expire ? Math.min(1, Math.max(0, (n.expire - now) / 1500)) : 1;
+  ctx.globalAlpha = born * fade;
+  if (flash) glow(n.x, n.y, 26, rgb(n.color || '#8b93ad'), .6 * flash);
+  ctx.beginPath(); ctx.arc(n.x, n.y, n.r * (0.4 + 0.6 * born), 0, 7); ctx.fillStyle = n.color || '#8b93ad'; ctx.fill();
+  ctx.fillStyle = '#b8bfd6'; ctx.font = '10px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
+  ctx.fillText(n.label.length > 22 ? n.label.slice(0, 21) + '…' : n.label, n.x, n.y + n.r + 11);
+  ctx.globalAlpha = 1;
+}
+function frame() { step(); draw(); requestAnimationFrame(frame); }
+cv.addEventListener('click', e => {
+  const b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+  const hit = G.nodes.find(n => n.type === 'phase' && Math.hypot(n.x - x, n.y - y) < n.r + 6);
+  if (hit) selectedPhase = selectedPhase === hit.phase ? null : hit.phase;
+  else if (G.nodes.some(n => n.type === 'orch' && Math.hypot(n.x - x, n.y - y) < n.r + 6)) selectedPhase = null;
+  else return;
+  renderLog(true); renderRows();
+});
+
+/* ================= openen in de IDE ================= */
+let toastTimer;
+function toast(text, ok) {
+  const t = $('toast'); t.textContent = text; t.className = ok ? 'ok' : ''; t.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', 3500);
+}
+async function openInIde(path) {
+  try {
+    const res = await fetch('/api/flow/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+    const body = await res.json();
+    res.ok ? toast('Geopend met ' + body.with + ': ' + base(path), true) : toast(body.error || 'Openen mislukt', false);
+  } catch (e) { toast('Openen mislukt: ' + e.message, false); }
+}
+$('open-repo').onclick = () => { const r = runs.get(selected); if (r && r.workDir) openInIde(r.workDir); };
+function updateOpenButton() { const r = runs.get(selected); $('open-repo').hidden = !(r && r.workDir); }
+cv.addEventListener('dblclick', e => {
+  const b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+  const hit = G.nodes.find(n => n.type === 'file' && Math.hypot(n.x - x, n.y - y) < n.r + 8);
+  if (hit) openInIde(hit.path);
+  else { const r = runs.get(selected); if (r && r.workDir && G.nodes.some(n => n.type === 'orch' && Math.hypot(n.x - x, n.y - y) < n.r + 6)) openInIde(r.workDir); }
+});
+
+/* ================= log: wat de agents deden ================= */
+const TOOL_HEAD = {
+  Read: i => i.file_path, Write: i => i.file_path + (i.bytes ? '  (' + fmt(i.bytes) + ' tekens)' : ''),
+  Edit: i => i.file_path, MultiEdit: i => i.file_path, NotebookEdit: i => i.notebook_path,
+  Bash: i => first(i.command), Grep: i => i.pattern + (i.path ? '  in ' + i.path : ''),
+  Glob: i => i.pattern + (i.path ? '  in ' + i.path : '')
+};
+const headline = e => (TOOL_HEAD[e.tool] ? TOOL_HEAD[e.tool](e.input) : JSON.stringify(e.input).slice(0, 140)) || '';
+
+function detailNode(e) {
+  const box = document.createElement('div'); box.className = 'detail';
+  const label = t => { const l = document.createElement('span'); l.className = 'lbl'; l.textContent = t; box.append(l); };
+  const text = t => { box.append(document.createTextNode(t)); };
+  const i = e.input || {};
+  if (e.tool === 'Edit' && (i.old_string != null || i.new_string != null)) {
+    label('wijziging in ' + i.file_path);
+    for (const line of String(i.old_string || '').split('\n')) { const d = document.createElement('span'); d.className = 'del'; d.textContent = '- ' + line; box.append(d); }
+    for (const line of String(i.new_string || '').split('\n')) { const d = document.createElement('span'); d.className = 'add'; d.textContent = '+ ' + line; box.append(d); }
+  } else if (e.tool === 'Write') {
+    label('nieuwe inhoud van ' + i.file_path); text(i.content || '');
+  } else if (e.tool === 'Bash') {
+    label(i.description || 'commando'); text('$ ' + (i.command || ''));
+  } else {
+    label('invoer'); text(Object.entries(i).map(([k, v]) => k + ': ' + v).join('\n'));
+  }
+  if (e.result) { label(e.error ? 'fout' : 'resultaat'); text(e.result); }
+  return box;
+}
+
+let logKey = '';
+function renderLog(force) {
+  const box = $('log'), r = runs.get(selected);
+  $('log-scope').textContent = selectedPhase ? '· ' + selectedPhase : '';
+  $('clear-filter').hidden = !selectedPhase;
+  if (!r) { box.replaceChildren(); return; }
+  const items = r.log.filter(e => !selectedPhase || e.phase === selectedPhase);
+  const pend = [...r.pending.values()].filter(p => !selectedPhase || p.phase === selectedPhase);
+  const key = r.id + '|' + selectedPhase + '|' + items.length + '|' + pend.length + '|' + expanded.size;
+  if (key === logKey && !force) return;
+  logKey = key;
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  box.replaceChildren();
+  let lastPhase = '';
+  const time = at => new Date(at).toLocaleTimeString('nl-NL');
+  items.slice(-400).forEach((e, idx) => {
+    if (e.phase && e.phase !== lastPhase && !selectedPhase) {
+      lastPhase = e.phase;
+      const h = document.createElement('div'); h.className = 'phasehead'; h.textContent = e.phase.replace('_', ' ') + ' · ' + (r.phases[e.phase].agent || ''); box.append(h);
+    }
+    const row = document.createElement('div'); row.className = 'entry';
+    const top = document.createElement('div'); top.className = 'top';
+    const tm = document.createElement('time'); tm.textContent = time(e.at); top.append(tm);
+    if (e.kind === 'action') {
+      row.classList.add('expandable');
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.style.color = TOOL_COLOR[e.tool] || '#8b93ad'; tag.textContent = e.tool; top.append(tag);
+      const h = document.createElement('span'); h.className = 'head' + (e.error ? ' err' : ''); h.textContent = headline(e); top.append(h);
+      const fp = e.input && (e.input.file_path || e.input.notebook_path);
+      if (fp) { const o = document.createElement('span'); o.className = 'open'; o.textContent = 'openen'; o.onclick = ev => { ev.stopPropagation(); openInIde(fp); }; top.append(o); }
+      const key2 = e.at + e.tool + headline(e);
+      row.append(top);
+      if (expanded.has(key2)) row.append(detailNode(e));
+      top.onclick = () => { expanded.has(key2) ? expanded.delete(key2) : expanded.add(key2); renderLog(true); };
+    } else if (e.kind === 'message') {
+      const tag = document.createElement('span'); tag.className = 'tag dim'; tag.textContent = 'denkt'; top.append(tag); row.append(top);
+      const m = document.createElement('div'); m.className = 'msg'; m.textContent = e.text; row.append(m);
+    } else if (e.kind === 'done') {
+      const h = document.createElement('span'); h.className = 'head ' + (e.ok ? 'ok' : 'err'); h.textContent = e.text; top.append(h); row.append(top);
+    } else {
+      const h = document.createElement('span'); h.className = 'step'; h.textContent = e.text; top.append(h); row.append(top);
+    }
+    box.append(row);
+  });
+  for (const p of pend) {
+    const row = document.createElement('div'); row.className = 'entry pending';
+    const top = document.createElement('div'); top.className = 'top';
+    const tm = document.createElement('time'); tm.textContent = time(p.at);
+    const tag = document.createElement('span'); tag.className = 'tag'; tag.style.color = TOOL_COLOR[p.tool] || '#8b93ad'; tag.textContent = p.tool;
+    const h = document.createElement('span'); h.className = 'head'; h.textContent = first(p.detail);
+    top.append(tm, tag, h); row.append(top); box.append(row);
+  }
+  if (stick || force === undefined) box.scrollTop = box.scrollHeight;
+}
+$('clear-filter').onclick = () => { selectedPhase = null; renderLog(true); renderRows(); };
+
+/* ================= koppen en tabel ================= */
+function updateHeader() {
+  let i = 0, o = 0, c = 0, cost = 0, active = 0, actions = 0; const models = new Set();
+  const r = runs.get(selected);
+  if (r) for (const p of Object.values(r.phases)) {
+    const t = totalsOf(p); i += t.in; o += t.out; c += t.cache; cost += t.cost; actions += p.actions;
+    if (p.status === 'RUNNING') active++;
+    if (p.model) models.add(short(p.model));
+  }
+  $('t-in').textContent = fmt(i); $('t-out').textContent = fmt(o); $('t-cache').textContent = fmt(c);
+  $('t-cost').textContent = money(cost); $('t-actions').textContent = fmt(actions);
+  $('t-models').textContent = models.size ? [...models].join(', ') : '-'; $('t-active').textContent = active;
+}
+function renderTabs() {
+  const box = $('tabs'); box.replaceChildren();
+  for (const r of runs.values()) {
+    const t = document.createElement('div'); t.className = 'tab' + (r.id === selected ? ' active' : '');
+    t.textContent = (r.title || r.id.slice(0, 8)) + ' · ' + r.project + ' · ' + r.status;
+    t.onclick = () => selectRun(r.id); box.append(t);
+  }
+}
+function selectRun(id) {
+  selected = id; selectedPhase = null; logKey = '';
+  graphReset(runs.get(id)); resize(); renderTabs(); renderLog(true); renderRows(); updateHeader(); updateOpenButton(); renderPlan();
+}
+function renderRows() {
+  const body = $('rows'); body.replaceChildren();
+  const r = runs.get(selected); if (!r) return;
+  for (const name of PHASES) {
+    const p = r.phases[name], t = totalsOf(p), tr = document.createElement('tr');
+    tr.className = 'clickable' + (selectedPhase === name ? ' sel' : '');
+    const dur = p.startedAt ? fmtDur((p.finishedAt || Date.now()) - p.startedAt) : '-';
+    [name.replace('_', ' '), p.model ? short(p.model) : '-', null, p.attempt || '-', fmt(t.in), fmt(t.out), fmt(t.cache), money(t.cost), p.actions, dur].forEach((c, i) => {
+      const td = document.createElement('td');
+      if (i === 2) { const s = document.createElement('span'); s.className = 'pill ' + (p.status || ''); s.textContent = p.status ? p.status.replace('WAITING_FOR_APPROVAL', 'WACHT') : 'open'; td.append(s); }
+      else td.textContent = c;
+      tr.append(td);
+    });
+    tr.onclick = () => { selectedPhase = selectedPhase === name ? null : name; renderLog(true); renderRows(); };
+    body.append(tr);
+  }
+}
+
+/* ================= verbinden ================= */
+async function loadState() {
+  const res = await fetch('/api/flow/state'); ingestState(await res.json());
+  if (!selected || !runs.has(selected)) {
+    const running = [...runs.values()].find(r => r.status === 'RUNNING');
+    selected = (running || [...runs.values()][0] || {}).id || null;
+    graphReset(runs.get(selected));
+  }
+  resize(); renderTabs(); renderLog(true); renderRows(); updateHeader(); updateOpenButton(); renderPlan();
+}
+function connect() {
+  const es = new EventSource('/api/flow/stream');
+  es.onopen = () => $('conn').classList.add('on');
+  es.onerror = () => $('conn').classList.remove('on');
+  es.addEventListener('flow', e => {
+    const m = JSON.parse(e.data);
+    if (m.runId && !runs.has(m.runId)) loadState();   // nieuwe run: titel en project ophalen
+    onFlow(m);
+  });
+}
+window.addEventListener('resize', resize);
+new ResizeObserver(resize).observe($('stage'));
+loadState().then(() => { connect(); frame(); });
+setInterval(renderRows, 1000);
+setInterval(renderTabs, 5000);
+</script>
+</body>
+</html>

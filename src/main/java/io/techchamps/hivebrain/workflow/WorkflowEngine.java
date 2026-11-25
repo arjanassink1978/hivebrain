@@ -67,6 +67,55 @@ public class WorkflowEngine {
                 "Fase " + phase + " is " + attempts + " keer niet geslaagd; een teamlid moet beslissen");
     }
 
+    /**
+     * Beslist per fase van de huidige stap van het plan wat er moet gebeuren. Bij een plan zonder parallelle fasen
+     * geeft dit hetzelfde als {@link #decide}; bij een parallel plan kunnen er meerdere fasen tegelijk starten.
+     */
+    public List<NextAction> decideStage(List<Step> allSteps, int maxAttempts, Plan plan) {
+        if (plan != null && !plan.confirmed()) {
+            return List.of(new NextAction(Type.AWAIT_PLAN, null, 0, null,
+                    "Voorstel voor parallel uitvoeren (" + plan.describe() + "): " + plan.reason()
+                            + ". Bevestig met confirm_plan."));
+        }
+        if (plan == null || !plan.parallel()) {
+            return List.of(decide(allSteps, maxAttempts));
+        }
+        List<Step> steps = allSteps.stream()
+                .filter(s -> Phase.parse(s.phase()).isPresent())
+                .sorted(Comparator.comparing(Step::startedAt).thenComparing(Step::attempt))
+                .toList();
+        for (List<Phase> stage : plan.stages()) {
+            List<NextAction> actions = stage.stream().map(phase -> decidePhase(steps, phase, maxAttempts))
+                    .flatMap(Optional::stream).toList();
+            if (!actions.isEmpty()) {
+                return actions;
+            }
+        }
+        Step last = steps.isEmpty() ? null : steps.getLast();
+        return List.of(new NextAction(Type.COMPLETE, null, 0, last, "Alle fasen zijn goedgekeurd"));
+    }
+
+    /** Wat er met één fase moet gebeuren; leeg als de fase al is goedgekeurd. */
+    private Optional<NextAction> decidePhase(List<Step> steps, Phase phase, int maxAttempts) {
+        List<Step> own = steps.stream().filter(s -> s.phase().equalsIgnoreCase(phase.name())).toList();
+        if (own.isEmpty()) {
+            return Optional.of(new NextAction(Type.START, phase, 1, null, "Fase " + phase + " kan starten"));
+        }
+        Step last = own.getLast();
+        return switch (last.status()) {
+            case APPROVED -> Optional.empty();
+            case RUNNING -> Optional.of(new NextAction(Type.BUSY, phase, last.attempt(), last,
+                    "Fase " + phase + " wordt uitgevoerd door " + last.performedBy()));
+            case WAITING_FOR_APPROVAL -> Optional.of(new NextAction(Type.AWAIT_APPROVAL, phase, last.attempt(), last,
+                    "Fase " + phase + " wacht op goedkeuring"));
+            default -> own.size() < maxAttempts
+                    ? Optional.of(new NextAction(Type.RETRY, phase, own.size() + 1, last,
+                    "Fase " + phase + " was " + last.status() + "; poging " + (own.size() + 1) + " van " + maxAttempts))
+                    : Optional.of(new NextAction(Type.ESCALATE, phase, own.size(), last,
+                    "Fase " + phase + " is " + own.size() + " keer niet geslaagd; een teamlid moet beslissen"));
+        };
+    }
+
     /** Het aantal pogingen dat een fase al kreeg. */
     public int attemptsIn(List<Step> steps, Phase phase) {
         return (int) steps.stream().filter(s -> s.phase().equalsIgnoreCase(phase.name())).count();
