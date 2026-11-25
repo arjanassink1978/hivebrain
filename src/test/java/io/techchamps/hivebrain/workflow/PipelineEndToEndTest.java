@@ -221,6 +221,18 @@ class PipelineEndToEndTest {
     }
 
     @Test
+    void aRejectedDesignGivesItsReasonToTheNextDesignAttempt() {
+        Run run = runs.start(project.id(), "Uitloggen", null);
+        Step design = executor.startAndWait(run.id(), null);
+        workflow.reject(design.id(), "Zonder geldig token moet logout 401 geven");
+
+        agent.calls.clear();
+        executor.startAndWait(run.id(), null);
+
+        assertThat(agent.calls.getFirst().prompt()).contains("Zonder geldig token moet logout 401 geven");
+    }
+
+    @Test
     void aRejectionIsOnlySavedAsALessonWhenTheTeamMemberAsksForIt() {
         Run run = runs.start(project.id(), "Verzendkosten", null);
         Step design = executor.startAndWait(run.id(), null);

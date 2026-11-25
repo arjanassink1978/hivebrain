@@ -340,7 +340,7 @@ public class PhaseExecutor {
         double minCoverage = job.project().thresholds().lineCoverage();
         switch (phase) {
             case DESIGN -> {
-                AgentResult r = callAgent(phase, job, task(phase, job), null);
+                AgentResult r = callAgent(phase, job, task(phase, job), feedback(job));
                 if (!r.success() || r.output().isBlank()) {
                     return failedAgent(r, details);
                 }
