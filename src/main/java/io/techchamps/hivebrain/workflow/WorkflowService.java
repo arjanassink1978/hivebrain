@@ -1,0 +1,108 @@
+package io.techchamps.hivebrain.workflow;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.techchamps.hivebrain.git.GitRepo;
+import io.techchamps.hivebrain.project.LocalRepositories;
+import io.techchamps.hivebrain.project.Project;
+import io.techchamps.hivebrain.project.ProjectService;
+import io.techchamps.hivebrain.run.RunModels.Run;
+import io.techchamps.hivebrain.run.RunModels.RunStatus;
+import io.techchamps.hivebrain.run.RunModels.Step;
+import io.techchamps.hivebrain.run.RunModels.StepStatus;
+import io.techchamps.hivebrain.run.RunService;
+import org.springframework.stereotype.Service;
+
+import java.nio.file.Path;
+import java.util.Iterator;
+import java.util.UUID;
+
+/** Menselijke besluiten over een stap: goedkeuren, afkeuren, of een vastgelopen stap loslaten. */
+@Service
+public class WorkflowService {
+
+    private final RunService runs;
+    private final ProjectService projects;
+    private final LocalRepositories localRepositories;
+    private final WorkflowEngine engine;
+    private final WorkflowProperties properties;
+    private final ObjectMapper mapper;
+
+    public WorkflowService(RunService runs, ProjectService projects, LocalRepositories localRepositories,
+                           WorkflowEngine engine, WorkflowProperties properties, ObjectMapper mapper) {
+        this.runs = runs;
+        this.projects = projects;
+        this.localRepositories = localRepositories;
+        this.engine = engine;
+        this.properties = properties;
+        this.mapper = mapper;
+    }
+
+    public NextAction next(UUID runId) {
+        Run run = runs.getRun(runId);
+        if (run.status() == RunStatus.COMPLETED) {
+            return new NextAction(NextAction.Type.COMPLETE, null, 0, null, "De run is voltooid");
+        }
+        Project project = projects.get(run.projectId());
+        return engine.decide(runs.detail(runId).steps(), project.thresholds().maxAttempts());
+    }
+
+    /** Keurt een stap goed. Na de laatste fase wordt de run voltooid; optioneel wordt de branch gepusht. */
+    public Step approve(UUID stepId, String comment) {
+        Step step = requireWaiting(stepId);
+        Step approved = runs.updateStep(stepId, StepStatus.APPROVED, null, decision(true, comment), null);
+        if (properties.pushOnApprove()) {
+            push(runs.getRun(step.runId()), approved);
+        }
+        if (next(step.runId()).type() == NextAction.Type.COMPLETE) {
+            runs.finish(step.runId(), RunStatus.COMPLETED);
+        }
+        return approved;
+    }
+
+    /** Keurt een stap af; de opmerking gaat als feedback mee naar de volgende poging. */
+    public Step reject(UUID stepId, String comment) {
+        requireWaiting(stepId);
+        return runs.updateStep(stepId, StepStatus.REJECTED, null, decision(false, comment), null);
+    }
+
+    /** Laat een stap los die nooit klaar komt, bijvoorbeeld na het afsluiten van de installatie waarop hij draaide. */
+    public Step abandon(UUID stepId, String reason) {
+        Step step = runs.getStep(stepId);
+        if (step.status() != StepStatus.RUNNING) {
+            throw new IllegalStateException("Alleen een lopende stap kan worden losgelaten (status is " + step.status() + ")");
+        }
+        ObjectNode gate = mapper.createObjectNode().put("passed", false)
+                .put("summary", "Stap losgelaten: " + (reason == null || reason.isBlank() ? "geen reden opgegeven" : reason));
+        return runs.updateStep(stepId, StepStatus.FAILED, gate, null, null);
+    }
+
+    private Step requireWaiting(UUID stepId) {
+        Step step = runs.getStep(stepId);
+        if (step.status() != StepStatus.WAITING_FOR_APPROVAL) {
+            throw new IllegalStateException("Stap " + stepId + " wacht niet op goedkeuring (status is " + step.status() + ")");
+        }
+        return step;
+    }
+
+    private ObjectNode decision(boolean approved, String comment) {
+        ObjectNode node = mapper.createObjectNode().put("approved", approved);
+        if (comment != null && !comment.isBlank()) {
+            node.put("comment", comment);
+        }
+        return node;
+    }
+
+    private void push(Run run, Step step) {
+        if (step.commits() == null) {
+            return;
+        }
+        Project project = projects.get(run.projectId());
+        for (Iterator<String> names = step.commits().fieldNames(); names.hasNext(); ) {
+            String name = names.next();
+            localRepositories.statusFor(project).stream()
+                    .filter(r -> r.name().equals(name) && r.available()).findFirst()
+                    .ifPresent(r -> new GitRepo(Path.of(r.localPath())).push(run.branch()));
+        }
+    }
+}

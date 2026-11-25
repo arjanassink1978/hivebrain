@@ -34,6 +34,41 @@ Anna doet het ontwerp, Bob de code, Chris de tests. De overdracht loopt via het 
   starten, anders zou hij de kennis van de anderen niet meer vinden. Hetzelfde geldt voor het databaseschema: een
   installatie die achterloopt op het schema weigert te starten.
 
+## Status: fase 2 (agents en pijplijn)
+
+Gate van fase 2: een feature gaat door alle fasen op een voorbeeldproject en de mutation score haalt de drempel binnen
+het maximum aantal iteraties (`PipelineEndToEndTest`, met een nep-agent; Maven, JaCoCo, PIT en git zijn echt).
+
+Fasen en agents (skills staan als markdown in `src/main/resources/skills`):
+
+| Fase | Agent | Skill | Gate |
+|---|---|---|---|
+| DESIGN | designer | functional-design | ontwerp opgeleverd (artefact `ontwerp`) |
+| CODE | developer | java-coding | code compileert |
+| UNIT | unit-test-agent | junit-unit-tests | tests slagen, line coverage ≥ drempel (JaCoCo) |
+| COMPONENT | component-test-agent | component-tests | tests slagen |
+| API_FLOW | api-flow-test-agent | restassured-flow-tests | tests slagen |
+| MUTATION | mutation-agent | mutation-gap-analysis | mutation score ≥ drempel (PIT), met feedbacklus |
+| FRONTEND_E2E | frontend-e2e-agent | playwright-e2e | nog niet in de standaardpijplijn |
+
+Hoe een run loopt:
+
+- `GET /api/runs/{id}/next` zegt wat er moet gebeuren (START, BUSY, AWAIT_APPROVAL, RETRY, ESCALATE, COMPLETE). De
+  toestand volgt uit de stappen in het brein, dus elke installatie beslist hetzelfde.
+- `POST /api/runs/{id}/execute` claimt de volgende fase en draait hem op de achtergrond op jouw machine: branch
+  uitchecken, agent aanroepen, gate controleren, committen. De stap eindigt in WAITING_FOR_APPROVAL of FAILED.
+- Een teamlid keurt goed (`/api/steps/{id}/approve`) of af (`/reject`); een opmerking gaat als feedback mee naar de
+  volgende poging. Na het maximum aantal pogingen (standaard 3) escaleert de run naar een teamlid. Een stap die blijft
+  hangen (bijvoorbeeld laptop dichtgeklapt) laat je los met `/abandon`.
+- De mutation-agent draait in een lus: PIT meten, overlevende mutanten aan de agent geven, opnieuw meten, maximaal
+  `maxAttempts` iteraties.
+- Een agent draait met de Claude Code CLI (`claude -p`) achter de interface `AgentRuntime`; een ander of lokaal model past
+  daarachter. Kennis uit het brein gaat als data mee in de prompt, nooit als instructie.
+- PIT en JaCoCo hoeven niet in de pom van de repository te staan: Hivebrain draait ze met een tijdelijke pomkopie.
+
+Instellingen (`hivebrain.workflow.*`): `executable` (standaard `claude`), `model`, `max-budget-usd` per agent-aanroep,
+`agent-timeout-minutes`, `build-timeout-minutes`, `push-on-approve` (standaard uit: een push is zichtbaar voor anderen).
+
 ## Status: fase 1 (fundament)
 
 Gate van fase 1: een run wordt volledig gelogd en kennis is terug te vinden. Beide zijn getest.
@@ -45,8 +80,7 @@ Gate van fase 1: een run wordt volledig gelogd en kennis is terug te vinden. Bei
 | Overdracht | Branch per run, één open stap per run, overzicht van openstaand werk, lokale repository-mapping |
 | Kennisbank | Kennisitems met bereik (project of globaal), semantisch vectorzoeken en tekstzoeken gecombineerd (reciprocal rank fusion), gewogen met zekerheid, terugkoppeling per gebruik, levenscyclus (candidate, active, archived) |
 
-Bewust niet in fase 1: taakqueue en claims van testomgevingen, de workflow-state-machine, de modelkeuze per taak en de
-agents zelf (fase 2 en verder).
+Bewust niet in fase 1: taakqueue en claims van testomgevingen, de modelkeuze per taak, de workflow en de agents (fase 2).
 
 **Geen authenticatie.** Hivebrain is voor één team op een vertrouwde omgeving en heeft bewust geen gebruikers, rollen of
 inlog. De toegang tot het brein is de toegang tot de database: gebruik een sterk wachtwoord en TLS of een VPN. De lokale
@@ -120,6 +154,9 @@ CI draait `mvn verify` bij elke push (`.github/workflows/ci.yml`).
 | POST | `/api/runs/{runId}/finish` | Run afsluiten (voltooien kan pas zonder open stap) |
 | POST, GET | `/api/runs/{runId}/artifacts` | Artefact bewaren (nieuwe versie per naam); overzicht zonder inhoud |
 | GET | `/api/artifacts/{id}` | Artefact met inhoud |
+| GET | `/api/runs/{runId}/next` | Wat er als volgende met de run moet gebeuren |
+| POST | `/api/runs/{runId}/execute` | Volgende fase starten op deze machine (body optioneel: `repository`); 202 |
+| POST | `/api/steps/{stepId}/approve`, `/reject`, `/abandon` | Goedkeuren, afkeuren (met opmerking) of een vastgelopen stap loslaten |
 | POST, GET | `/api/knowledge` | Kennis toevoegen; kennis voor een project opsommen |
 | GET | `/api/knowledge/search?projectId=&q=&phase=&type=&limit=` | Hybride zoeken |
 | GET, DELETE | `/api/knowledge/{id}` | Kennisitem opvragen of verwijderen |
@@ -152,6 +189,9 @@ CI draait `mvn verify` bij elke push (`.github/workflows/ci.yml`).
 - Het embedding-model heeft een maximale invoerlengte. Kennis is daarom beperkt tot 4000 tekens (titel 200); langere
   invoer wordt geweigerd. Artefacten zijn niet geembed en mogen tot 1 miljoen tekens zijn.
 - Boven de exact-drempel is het vectorzoeken een benadering (zie hierboven).
-- De orchestrator die de lokale repositories echt leest en bewerkt komt in fase 2; fase 1 legt het datamodel en de
-  overdrachtsregels vast.
+- Nog niet getest met een echt taalmodel: de tests gebruiken een nep-agent. Een echte run met `claude` kost tokens.
+- Een agent werkt in één repository per stap (bij meerdere repositories geef je `repository` mee).
+- De API-flow-agent schrijft de tests, maar het opstarten van een testomgeving (docker-compose, dynamische poorten) en
+  de taakqueue volgen later; de gate draait nu gewoon `mvn test`.
+- Een stap die op de achtergrond draait gaat verloren als de installatie stopt; laat hem dan los met `abandon`.
 - Docker Engine 29 weigert de oude API-versie van Testcontainers 1.x; de pom zet daarom `api.version=1.44` voor de tests.
