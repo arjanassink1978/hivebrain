@@ -25,7 +25,7 @@ class WorkflowEngineTest {
         NextAction action = engine.decide(steps, MAX);
 
         assertThat(action.type()).isEqualTo(Type.START);
-        assertThat(action.phase()).isEqualTo(Phase.CODE);
+        assertThat(action.phase()).isEqualTo(Phase.DESIGN);
         assertThat(action.attempt()).isEqualTo(1);
         assertThat(action.canExecute()).isTrue();
     }
@@ -54,15 +54,17 @@ class WorkflowEngineTest {
 
     @Test
     void anApprovedPhaseOpensTheNextOneUntilThePipelineIsDone() {
-        step(Phase.CODE, 1, StepStatus.APPROVED, "anna");
-        assertThat(engine.decide(steps, MAX)).extracting(NextAction::type, NextAction::phase)
-                .containsExactly(Type.START, Phase.UNIT);
+        var order = Phase.pipeline();
+        assertThat(order).containsExactly(Phase.DESIGN, Phase.CODE, Phase.UNIT, Phase.COMPONENT, Phase.API_FLOW,
+                Phase.MUTATION);
 
-        step(Phase.UNIT, 1, StepStatus.APPROVED, "bob");
-        assertThat(engine.decide(steps, MAX)).extracting(NextAction::type, NextAction::phase)
-                .containsExactly(Type.START, Phase.MUTATION);
+        for (int i = 0; i < order.size() - 1; i++) {
+            step(order.get(i), 1, StepStatus.APPROVED, "anna");
+            assertThat(engine.decide(steps, MAX)).extracting(NextAction::type, NextAction::phase)
+                    .containsExactly(Type.START, order.get(i + 1));
+        }
 
-        step(Phase.MUTATION, 1, StepStatus.APPROVED, "chris");
+        step(order.getLast(), 1, StepStatus.APPROVED, "chris");
         NextAction done = engine.decide(steps, MAX);
         assertThat(done.type()).isEqualTo(Type.COMPLETE);
         assertThat(done.phase()).isNull();
@@ -70,6 +72,7 @@ class WorkflowEngineTest {
 
     @Test
     void aRejectedOrFailedStepGivesANewAttemptInTheSamePhase() {
+        step(Phase.DESIGN, 1, StepStatus.APPROVED, "anna");
         step(Phase.CODE, 1, StepStatus.APPROVED, "anna");
         Step rejected = step(Phase.UNIT, 1, StepStatus.REJECTED, "bob");
 
@@ -116,10 +119,10 @@ class WorkflowEngineTest {
 
     @Test
     void stepsOutsideThePipelineAreIgnored() {
-        step("ONTWERP", 1, StepStatus.APPROVED, "anna");
+        step("ONBEKEND", 1, StepStatus.APPROVED, "anna");
 
         assertThat(engine.decide(steps, MAX)).extracting(NextAction::type, NextAction::phase)
-                .containsExactly(Type.START, Phase.CODE);
+                .containsExactly(Type.START, Phase.DESIGN);
     }
 
     @Test
@@ -129,6 +132,8 @@ class WorkflowEngineTest {
         assertThat(Phase.parse(null)).isEmpty();
         assertThat(Phase.CODE.next()).contains(Phase.UNIT);
         assertThat(Phase.MUTATION.next()).isEmpty();
+        assertThat(Phase.FRONTEND_E2E.next()).isEmpty();
+        assertThat(Phase.pipeline()).doesNotContain(Phase.FRONTEND_E2E);
     }
 
     private Step step(Phase phase, int attempt, StepStatus status, String by) {
