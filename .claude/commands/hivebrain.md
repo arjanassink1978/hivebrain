@@ -34,5 +34,9 @@ Hive Flow (live agents, tokens en kosten): http://127.0.0.1:8080/flow
 5. Hoort de repository nog bij geen project, gebruik dan `create_project` met de remote-URL (`git remote get-url origin`).
 6. Zoek eerst met `search_knowledge` als de gebruiker naar conventies of eerdere lessen vraagt; leg nieuwe lessen vast
    met `add_knowledge`. Is een projectnaam genoemd, geef die mee als `project`.
+   Kennis die de gebruiker zelf laat vastleggen is meteen actief; zet `candidate` alleen op true als hij het eerst
+   wil laten beoordelen. Leg nooit uit jezelf kennis vast.
+   Vraagt de gebruiker welke kennis er is of welke kandidaten er wachten, gebruik dan `list_knowledge` (met `status`
+   `candidate` voor de kandidaten).
 
 Heeft een fase drie keer niet gehaald, dan escaleert de run: leg uit wat er misging en laat de gebruiker beslissen.

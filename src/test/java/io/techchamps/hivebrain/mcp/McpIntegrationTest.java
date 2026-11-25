@@ -76,7 +76,7 @@ class McpIntegrationTest {
         JsonNode tools = rpc("tools/list", "{}").get("result").get("tools");
         assertThat(tools).extracting(t -> t.get("name").asText()).contains("start_feature", "status", "execute_next",
                 "approve", "reject", "abandon", "show_artifact", "search_knowledge", "add_knowledge", "create_project",
-                "set_knowledge_status", "abort_run");
+                "set_knowledge_status", "list_knowledge", "abort_run");
         assertThat(tools).allSatisfy(t -> assertThat(t.get("inputSchema").get("type").asText()).isEqualTo("object"));
 
         assertThat(rpc("onzin", "{}").get("error").get("code").asInt()).isEqualTo(-32601);
@@ -146,7 +146,18 @@ class McpIntegrationTest {
 
         Tool added = call("add_knowledge", args("path", repo.toString(), "title", "Foutafhandeling",
                 "content", "Vertaal domeinexcepties centraal naar problem details", "type", "convention"));
-        assertThat(added.text()).contains("candidate");
+        assertThat(added.text()).contains("active");   // wat de gebruiker laat vastleggen is meteen actief
+
+        Tool candidate = call("add_knowledge", "{\"path\":\"" + repo + "\",\"title\":\"Nog beoordelen\","
+                + "\"content\":\"Een voorstel dat eerst bekeken moet worden\",\"type\":\"lesson\",\"candidate\":true}");
+        assertThat(candidate.text()).contains("candidate");
+
+        String candidates = call("list_knowledge", args("path", repo.toString(), "status", "candidate")).text();
+        assertThat(candidates).contains("Nog beoordelen", "candidate").doesNotContain("Foutafhandeling");
+        assertThat(call("list_knowledge", args("path", repo.toString(), "status", "active")).text())
+                .contains("Foutafhandeling").doesNotContain("Nog beoordelen");
+        assertThat(call("list_knowledge", args("path", repo.toString())).text()).contains("Foutafhandeling", "Nog beoordelen");
+        assertThat(call("list_knowledge", args("path", repo.toString(), "status", "onzin")).error()).isTrue();
 
         assertThat(call("search_knowledge", args("path", repo.toString(), "query", "excepties problem details")).text())
                 .contains("Foutafhandeling");

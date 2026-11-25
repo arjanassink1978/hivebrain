@@ -143,9 +143,22 @@ public class HivebrainTools {
                                 "query", "string", "Waar je naar zoekt",
                                 "phase", "string", "Beperk tot een fase, bijvoorbeeld CODE (optioneel)"),
                         this::searchKnowledge),
+                new McpTool("list_knowledge",
+                        "Toon de kennis van het project van deze repository (plus de globale kennis), zonder zoekvraag. Kies "
+                                + "met status candidate de kandidaten die op een besluit wachten, met active wat agents meekrijgen, "
+                                + "of met archived wat is weggezet. Zonder status zie je alles behalve gearchiveerd.",
+                        schema(mapper, new String[]{},
+                                "path", "string", PATH_HELP,
+                                "project", "string", PROJECT_HELP,
+                                "status", "string", "candidate, active of archived (optioneel)",
+                                "phase", "string", "Beperk tot een fase, bijvoorbeeld CODE (optioneel)",
+                                "type", "string", "Beperk tot een soort, bijvoorbeeld lesson (optioneel)"),
+                        this::listKnowledge),
                 new McpTool("add_knowledge",
-                        "Leg kennis vast in het gedeelde brein, bijvoorbeeld een conventie of een les. Nieuwe kennis start "
-                                + "als kandidaat tot een teamlid hem activeert.",
+                        "Leg kennis vast in het gedeelde brein, bijvoorbeeld een conventie of een les. Gebruik dit alleen op "
+                                + "verzoek van de gebruiker: kennis die de gebruiker zelf laat vastleggen is meteen actief en gaat "
+                                + "mee in de prompt van de agents. Zet candidate op true als de gebruiker het eerst wil laten "
+                                + "beoordelen.",
                         schema(mapper, new String[]{"title", "content", "type"},
                                 "path", "string", PATH_HELP,
                                 "project", "string", PROJECT_HELP,
@@ -153,7 +166,8 @@ public class HivebrainTools {
                                 "content", "string", "De kennis zelf (max 4000 tekens)",
                                 "type", "string", "Soort, bijvoorbeeld convention, pattern of lesson",
                                 "phase", "string", "Fase waar het bij hoort (optioneel)",
-                                "global", "boolean", "Voor alle projecten in plaats van alleen dit project (standaard false)"),
+                                "global", "boolean", "Voor alle projecten in plaats van alleen dit project (standaard false)",
+                                "candidate", "boolean", "Houd het eerst als kandidaat, tot een teamlid het activeert (standaard false)"),
                         this::addKnowledge),
                 new McpTool("set_knowledge_status",
                         "Zet de status van een kennisitem: active (telt mee bij zoeken), candidate of archived. Gebruik dit "
@@ -347,6 +361,27 @@ public class HivebrainTools {
         return sb.toString();
     }
 
+    private String listKnowledge(JsonNode args) {
+        String status = optional(args, "status");
+        List<KnowledgeItem> items = knowledge.list(projectFor(args).id(), status, optional(args, "phase"),
+                optional(args, "type"), 50);
+        if (items.isEmpty()) {
+            return status == null ? "Geen kennis gevonden." : "Geen kennis met status " + status + ".";
+        }
+        StringBuilder sb = new StringBuilder(items.size() + " kennisitem(s)"
+                + (status == null ? "" : " met status " + status) + ":\n");
+        for (KnowledgeItem item : items) {
+            sb.append("- ").append(item.title()).append(" (id ").append(item.id()).append(")\n    ")
+                    .append(item.type()).append(", ").append(item.status()).append(", ")
+                    .append(item.scope().name().toLowerCase()).append(", fase ")
+                    .append(item.phase() == null ? "alle" : item.phase())
+                    .append(", zekerheid ").append(String.format(java.util.Locale.ROOT, "%.2f", item.confidence()))
+                    .append(", ").append(item.usageCount()).append(" keer gebruikt\n    ")
+                    .append(abbreviate(item.content())).append('\n');
+        }
+        return sb.toString();
+    }
+
     private String addKnowledge(JsonNode args) {
         boolean global = args.path("global").asBoolean(false);
         Project project = global && optional(args, "project") == null && optional(args, "path") == null
@@ -354,6 +389,10 @@ public class HivebrainTools {
         KnowledgeItem item = knowledge.add(new NewKnowledge(global ? null : project.id(),
                 global ? Scope.GLOBAL : Scope.PROJECT, optional(args, "phase"), required(args, "type"),
                 required(args, "title"), required(args, "content"), null));
+        // Wat de gebruiker zelf laat vastleggen heeft hij daarmee goedgekeurd; alleen op verzoek blijft het kandidaat.
+        if (!args.path("candidate").asBoolean(false)) {
+            item = knowledge.setStatus(item.id(), "active");
+        }
         return "Kennis vastgelegd als " + item.status() + " (id " + item.id() + ").";
     }
 

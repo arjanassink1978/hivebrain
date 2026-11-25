@@ -177,7 +177,7 @@ Gate van fase 1: een run wordt volledig gelogd en kennis is terug te vinden. Bei
 | Projecten | Een project is een groep gekoppelde repositories (bijvoorbeeld meerdere API's) met standaarddrempels (mutation score 80, line coverage 80, 3 pogingen) |
 | Run-log | Runs en stappen (per fase en poging, met gate-uitkomst, goedkeuring, uitvoerder en commits), een append-only eventlog met tokens en kosten, en artefacten (ontwerp, diff, testrapport) met versies |
 | Overdracht | Branch per run, één open stap per run, overzicht van openstaand werk, lokale repository-mapping |
-| Kennisbank | Kennisitems met bereik (project of globaal), semantisch vectorzoeken en tekstzoeken gecombineerd (reciprocal rank fusion), gewogen met zekerheid, terugkoppeling per gebruik, levenscyclus (candidate, active, archived) |
+| Kennisbank | Kennisitems met bereik (project of globaal), semantisch vectorzoeken en tekstzoeken gecombineerd (reciprocal rank fusion), gewogen met zekerheid, terugkoppeling per gebruik, levenscyclus (candidate, active, archived; kennis die een teamlid zelf laat vastleggen is meteen actief, voorgestelde lessen blijven kandidaat tot een teamlid ze activeert) |
 
 Bewust niet in fase 1: taakqueue en claims van testomgevingen, de modelkeuze per taak, de workflow en de agents (fase 2).
 
@@ -249,7 +249,7 @@ of UI kan er later weer bovenop.
 | `approve`, `reject`, `abandon` | Besluit over de wachtende fase (reject met reden), of een vastgelopen fase loslaten |
 | `abort_run` | Een run afbreken |
 | `show_artifact` | Artefact van een run tonen (`ontwerp`, `mutation-rapport`), of een overzicht |
-| `search_knowledge`, `add_knowledge`, `set_knowledge_status` | Kennis zoeken, vastleggen en activeren of archiveren; zoeken en vastleggen kan met `project` (naam) of `path` |
+| `search_knowledge`, `list_knowledge`, `add_knowledge`, `set_knowledge_status` | Kennis zoeken, overzien (ook de kandidaten), vastleggen en activeren of archiveren; zoeken en vastleggen kan met `project` (naam) of `path` |
 | `list_projects`, `create_project` | Projecten en hun repositories |
 
 ## Ontwerpkeuzes
