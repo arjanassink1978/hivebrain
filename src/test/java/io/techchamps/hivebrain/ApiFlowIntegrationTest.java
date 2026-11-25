@@ -1,6 +1,7 @@
 package io.techchamps.hivebrain;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -29,11 +30,17 @@ class ApiFlowIntegrationTest {
     MockMvc mvc;
     @Autowired
     ObjectMapper mapper;
+    @Autowired
+    DatabaseReset reset;
+
+    @BeforeEach
+    void setUp() {
+        reset.run();
+    }
 
     @Test
     void runIsLoggedAndKnowledgeIsFoundThroughTheApi() throws Exception {
-        String teamId = create("/api/teams", "{\"name\":\"team-" + UUID.randomUUID() + "\"}");
-        String projectId = create("/api/teams/" + teamId + "/projects",
+        String projectId = create("/api/projects",
                 "{\"name\":\"webshop\",\"repositories\":[{\"name\":\"api\",\"path\":\"/repos/api\"}]}");
         String runId = create("/api/projects/" + projectId + "/runs",
                 "{\"title\":\"Orders endpoint\",\"description\":\"GET /orders\"}");
@@ -59,23 +66,35 @@ class ApiFlowIntegrationTest {
                 .andExpect(jsonPath("$.totals.inputTokens").value(100));
 
         mvc.perform(post("/api/knowledge").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"teamId\":\"" + teamId + "\",\"scope\":\"TEAM\",\"phase\":\"CODE\","
+                        .content("{\"scope\":\"GLOBAL\",\"phase\":\"CODE\","
                                 + "\"type\":\"convention\",\"title\":\"Foutafhandeling\","
                                 + "\"content\":\"Gooi domeinexcepties en vertaal ze centraal naar problem details\","
                                 + "\"sourceRunId\":\"" + runId + "\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.status").value("candidate"));
 
-        mvc.perform(get("/api/knowledge/search").param("teamId", teamId).param("q", "excepties problem details"))
+        mvc.perform(get("/api/knowledge/search").param("q", "excepties problem details"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].item.title").value("Foutafhandeling"));
     }
 
     @Test
+    void projectKnowledgeIsOnlyReturnedForThatProject() throws Exception {
+        String projectA = create("/api/projects", "{\"name\":\"a\"}");
+        String projectB = create("/api/projects", "{\"name\":\"b\"}");
+        create("/api/knowledge", "{\"projectId\":\"" + projectA + "\",\"scope\":\"PROJECT\",\"type\":\"convention\","
+                + "\"title\":\"Pakketstructuur\",\"content\":\"Gebruik controller service repository lagen\"}");
+
+        mvc.perform(get("/api/knowledge/search").param("projectId", projectA).param("q", "pakketstructuur lagen"))
+                .andExpect(jsonPath("$.length()").value(1));
+        mvc.perform(get("/api/knowledge/search").param("projectId", projectB).param("q", "pakketstructuur lagen"))
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
     void artifactsRunListingAndKnowledgeManagementWorkThroughTheApi() throws Exception {
-        String teamId = create("/api/teams", "{\"name\":\"team-" + UUID.randomUUID() + "\"}");
-        String projectId = create("/api/teams/" + teamId + "/projects", "{\"name\":\"shop\"}");
+        String projectId = create("/api/projects", "{\"name\":\"shop\"}");
         String runId = create("/api/projects/" + projectId + "/runs", "{\"title\":\"Run\"}");
 
         String artifactId = create("/api/runs/" + runId + "/artifacts",
@@ -94,13 +113,13 @@ class ApiFlowIntegrationTest {
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(runId));
 
-        String knowledgeId = create("/api/knowledge", "{\"teamId\":\"" + teamId + "\",\"scope\":\"TEAM\","
+        String knowledgeId = create("/api/knowledge", "{\"scope\":\"GLOBAL\","
                 + "\"type\":\"convention\",\"title\":\"Titel\",\"content\":\"Inhoud van de regel\"}");
         mvc.perform(patch("/api/knowledge/" + knowledgeId + "/status").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"active\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("active"));
-        mvc.perform(get("/api/knowledge").param("teamId", teamId).param("status", "active"))
+        mvc.perform(get("/api/knowledge").param("status", "active"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1));
         mvc.perform(patch("/api/knowledge/" + knowledgeId + "/status").contentType(MediaType.APPLICATION_JSON)
@@ -115,26 +134,30 @@ class ApiFlowIntegrationTest {
         mvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/runs/{runId}/artifacts']").exists())
-                .andExpect(jsonPath("$.paths['/api/knowledge/search']").exists());
+                .andExpect(jsonPath("$.paths['/api/knowledge/search']").exists())
+                .andExpect(jsonPath("$.paths['/api/teams']").doesNotExist());
     }
 
     @Test
     void reportsClientErrorsAsProblemDetails() throws Exception {
         mvc.perform(get("/api/runs/" + UUID.randomUUID()))
                 .andExpect(status().isNotFound());
-        mvc.perform(post("/api/teams").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"\"}"))
+        mvc.perform(post("/api/projects").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"\"}"))
                 .andExpect(status().isBadRequest());
-        mvc.perform(get("/api/knowledge/search").param("teamId", UUID.randomUUID().toString()).param("q", "  "))
+        mvc.perform(get("/api/knowledge/search").param("q", "  "))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/knowledge").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"scope\":\"PROJECT\",\"type\":\"convention\",\"title\":\"t\",\"content\":\"c\"}"))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    void refusesDuplicateTeamNames() throws Exception {
-        String body = "{\"name\":\"uniek-" + UUID.randomUUID() + "\"}";
+    void refusesDuplicateProjectNames() throws Exception {
+        String body = "{\"name\":\"uniek\"}";
 
-        mvc.perform(post("/api/teams").contentType(MediaType.APPLICATION_JSON).content(body))
+        mvc.perform(post("/api/projects").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated());
-        mvc.perform(post("/api/teams").contentType(MediaType.APPLICATION_JSON).content(body))
+        mvc.perform(post("/api/projects").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isConflict());
     }
 

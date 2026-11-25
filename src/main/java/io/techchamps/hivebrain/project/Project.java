@@ -4,9 +4,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+/** Een project: een groep gekoppelde repositories waaraan het systeem samen werkt, bijvoorbeeld een aantal API's. */
 public record Project(
         UUID id,
-        UUID teamId,
         String name,
         List<RepositoryRef> repositories,
         Thresholds thresholds,

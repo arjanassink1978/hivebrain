@@ -1,3 +1,7 @@
+server:
+  # Zonder authenticatie alleen lokaal bereikbaar; zet HIVEBRAIN_BIND=0.0.0.0 om ook andere machines toe te laten.
+  address: ${HIVEBRAIN_BIND:127.0.0.1}
+
 spring:
   application:
     name: hivebrain

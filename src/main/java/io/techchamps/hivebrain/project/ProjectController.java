@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.UUID;
 
 @RestController
-@RequestMapping("/api")
+@RequestMapping("/api/projects")
 public class ProjectController {
 
     public record CreateProjectRequest(@NotBlank String name, List<Project.RepositoryRef> repositories) {
@@ -27,18 +27,18 @@ public class ProjectController {
         this.projects = projects;
     }
 
-    @PostMapping("/teams/{teamId}/projects")
+    @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Project create(@PathVariable UUID teamId, @Valid @RequestBody CreateProjectRequest request) {
-        return projects.create(teamId, request.name().trim(), request.repositories());
+    public Project create(@Valid @RequestBody CreateProjectRequest request) {
+        return projects.create(request.name().trim(), request.repositories());
     }
 
-    @GetMapping("/teams/{teamId}/projects")
-    public List<Project> list(@PathVariable UUID teamId) {
-        return projects.listForTeam(teamId);
+    @GetMapping
+    public List<Project> list() {
+        return projects.list();
     }
 
-    @GetMapping("/projects/{id}")
+    @GetMapping("/{id}")
     public Project get(@PathVariable UUID id) {
         return projects.get(id);
     }

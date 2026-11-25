@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.techchamps.hivebrain.common.NotFoundException;
 import io.techchamps.hivebrain.common.Rows;
-import io.techchamps.hivebrain.team.TeamService;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -16,23 +15,19 @@ import java.util.UUID;
 @Service
 public class ProjectService {
 
-    private static final String COLUMNS = "id, team_id, name, repositories, thresholds, created_at";
+    private static final String COLUMNS = "id, name, repositories, thresholds, created_at";
 
     private final JdbcClient jdbc;
     private final ObjectMapper mapper;
-    private final TeamService teams;
 
-    public ProjectService(JdbcClient jdbc, ObjectMapper mapper, TeamService teams) {
+    public ProjectService(JdbcClient jdbc, ObjectMapper mapper) {
         this.jdbc = jdbc;
         this.mapper = mapper;
-        this.teams = teams;
     }
 
-    public Project create(UUID teamId, String name, List<Project.RepositoryRef> repositories) {
-        teams.get(teamId);
+    public Project create(String name, List<Project.RepositoryRef> repositories) {
         List<Project.RepositoryRef> repos = repositories == null ? List.of() : repositories;
-        return jdbc.sql("INSERT INTO projects (team_id, name, repositories) VALUES (:team, :name, :repos::jsonb) RETURNING " + COLUMNS)
-                .param("team", teamId)
+        return jdbc.sql("INSERT INTO projects (name, repositories) VALUES (:name, :repos::jsonb) RETURNING " + COLUMNS)
                 .param("name", name)
                 .param("repos", Rows.toJson(mapper, repos))
                 .query(rowMapper())
@@ -47,10 +42,8 @@ public class ProjectService {
                 .orElseThrow(() -> new NotFoundException("Project", id));
     }
 
-    public List<Project> listForTeam(UUID teamId) {
-        teams.get(teamId);
-        return jdbc.sql("SELECT " + COLUMNS + " FROM projects WHERE team_id = :team ORDER BY name")
-                .param("team", teamId)
+    public List<Project> list() {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM projects ORDER BY name")
                 .query(rowMapper())
                 .list();
     }
@@ -61,7 +54,6 @@ public class ProjectService {
             JsonNode thresholds = Rows.json(mapper, rs, "thresholds");
             return new Project(
                     Rows.uuid(rs, "id"),
-                    Rows.uuid(rs, "team_id"),
                     rs.getString("name"),
                     mapper.convertValue(repos, new TypeReference<List<Project.RepositoryRef>>() {
                     }),

@@ -31,7 +31,6 @@ public final class RunModels {
 
     public record Run(
             UUID id,
-            UUID teamId,
             UUID projectId,
             String title,
             String description,

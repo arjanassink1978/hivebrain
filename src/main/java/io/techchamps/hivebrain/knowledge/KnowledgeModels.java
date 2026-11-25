@@ -9,14 +9,13 @@ public final class KnowledgeModels {
     private KnowledgeModels() {
     }
 
-    /** Bereik van een kennisitem; bepaalt wie het te zien krijgt. */
+    /** Bereik van een kennisitem: alleen binnen een project, of voor alle projecten. */
     public enum Scope {
-        PROJECT, TEAM, ORGANIZATION
+        PROJECT, GLOBAL
     }
 
     public record KnowledgeItem(
             UUID id,
-            UUID teamId,
             UUID projectId,
             Scope scope,
             String phase,
@@ -39,8 +38,8 @@ public final class KnowledgeModels {
     public record SearchHit(KnowledgeItem item, double score, Integer vectorRank, Integer textRank) {
     }
 
+    /** Nieuwe kennis. Bij bereik GLOBAL is {@code projectId} leeg, bij PROJECT verplicht. */
     public record NewKnowledge(
-            UUID teamId,
             UUID projectId,
             Scope scope,
             String phase,

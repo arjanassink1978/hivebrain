@@ -1,13 +1,12 @@
 package io.techchamps.hivebrain.run;
 
+import io.techchamps.hivebrain.DatabaseReset;
 import io.techchamps.hivebrain.TestcontainersConfig;
 import io.techchamps.hivebrain.common.NotFoundException;
 import io.techchamps.hivebrain.project.Project;
 import io.techchamps.hivebrain.project.ProjectService;
 import io.techchamps.hivebrain.run.RunModels.Run;
 import io.techchamps.hivebrain.run.RunModels.RunStatus;
-import io.techchamps.hivebrain.team.Team;
-import io.techchamps.hivebrain.team.TeamService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RunListingIntegrationTest {
 
     @Autowired
-    TeamService teams;
+    DatabaseReset reset;
     @Autowired
     ProjectService projects;
     @Autowired
@@ -36,9 +35,9 @@ class RunListingIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        Team team = teams.create("team-" + UUID.randomUUID());
-        project = projects.create(team.id(), "een", null);
-        otherProject = projects.create(team.id(), "twee", null);
+        reset.run();
+        project = projects.create("een", null);
+        otherProject = projects.create("twee", null);
     }
 
     @Test

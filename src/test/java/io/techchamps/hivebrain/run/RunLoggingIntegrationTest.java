@@ -1,6 +1,7 @@
 package io.techchamps.hivebrain.run;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.techchamps.hivebrain.DatabaseReset;
 import io.techchamps.hivebrain.TestcontainersConfig;
 import io.techchamps.hivebrain.project.Project;
 import io.techchamps.hivebrain.project.ProjectService;
@@ -9,8 +10,6 @@ import io.techchamps.hivebrain.run.RunModels.RunDetail;
 import io.techchamps.hivebrain.run.RunModels.RunStatus;
 import io.techchamps.hivebrain.run.RunModels.Step;
 import io.techchamps.hivebrain.run.RunModels.StepStatus;
-import io.techchamps.hivebrain.team.Team;
-import io.techchamps.hivebrain.team.TeamService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RunLoggingIntegrationTest {
 
     @Autowired
-    TeamService teams;
+    DatabaseReset reset;
     @Autowired
     ProjectService projects;
     @Autowired
@@ -42,8 +41,8 @@ class RunLoggingIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        Team team = teams.create("team-" + UUID.randomUUID());
-        project = projects.create(team.id(), "project", List.of(new Project.RepositoryRef("api", "/repos/api")));
+        reset.run();
+        project = projects.create("project", List.of(new Project.RepositoryRef("api", "/repos/api")));
     }
 
     @Test

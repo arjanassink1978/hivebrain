@@ -27,7 +27,6 @@ import java.util.UUID;
 public class KnowledgeController {
 
     public record AddKnowledgeRequest(
-            @NotNull UUID teamId,
             UUID projectId,
             @NotNull Scope scope,
             String phase,
@@ -52,30 +51,28 @@ public class KnowledgeController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public KnowledgeItem add(@Valid @RequestBody AddKnowledgeRequest request) {
-        return knowledge.add(new NewKnowledge(request.teamId(), request.projectId(), request.scope(),
+        return knowledge.add(new NewKnowledge(request.projectId(), request.scope(),
                 request.phase(), request.type(), request.title().trim(), request.content(), request.sourceRunId()));
     }
 
     @GetMapping("/search")
     public List<SearchHit> search(
-            @RequestParam UUID teamId,
             @RequestParam(required = false) UUID projectId,
             @RequestParam("q") String query,
             @RequestParam(required = false) String phase,
             @RequestParam(required = false) String type,
             @RequestParam(defaultValue = "5") int limit) {
-        return knowledge.search(teamId, projectId, query, phase, type, limit);
+        return knowledge.search(projectId, query, phase, type, limit);
     }
 
     @GetMapping
     public List<KnowledgeItem> list(
-            @RequestParam UUID teamId,
             @RequestParam(required = false) UUID projectId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String phase,
             @RequestParam(required = false) String type,
             @RequestParam(defaultValue = "50") int limit) {
-        return knowledge.list(teamId, projectId, status, phase, type, limit);
+        return knowledge.list(projectId, status, phase, type, limit);
     }
 
     @GetMapping("/{id}")

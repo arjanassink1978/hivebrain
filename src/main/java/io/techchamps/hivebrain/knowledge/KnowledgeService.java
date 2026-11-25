@@ -8,7 +8,6 @@ import io.techchamps.hivebrain.knowledge.KnowledgeModels.NewKnowledge;
 import io.techchamps.hivebrain.knowledge.KnowledgeModels.Scope;
 import io.techchamps.hivebrain.knowledge.KnowledgeModels.SearchHit;
 import io.techchamps.hivebrain.project.ProjectService;
-import io.techchamps.hivebrain.team.TeamService;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -25,7 +24,7 @@ import java.util.regex.Pattern;
 @Service
 public class KnowledgeService {
 
-    private static final String COLUMNS = "id, team_id, project_id, scope, phase, type, title, content, "
+    private static final String COLUMNS = "id, project_id, scope, phase, type, title, content, "
             + "embedding_model, confidence, usage_count, success_count, source_run_id, status, created_at";
 
     /** Reciprocal rank fusion: hoe groter de constante, hoe vlakker de weging tussen posities. */
@@ -39,13 +38,12 @@ public class KnowledgeService {
     /** Maximaal aantal index-tuples dat een iteratieve scan bekijkt (pgvector-standaard is 20000). */
     private static final int HNSW_MAX_SCAN_TUPLES = 20_000;
     /**
-     * Zichtbaarheid en filters, gedeeld door de vector- en de tekstquery. Een team ziet zijn team-kennis, de
-     * project-kennis van het opgegeven project en organisatiebrede kennis; gearchiveerde items nooit.
+     * Zichtbaarheid en filters, gedeeld door de vector- en de tekstquery. Je ziet globale kennis en de kennis van het
+     * opgegeven project; zonder project alleen de globale. Gearchiveerde items zie je nooit (bij zoeken).
      */
     private static final String SCOPE_FILTER = """
-            ((k.scope = 'team' AND k.team_id = :team)
-                OR (k.scope = 'project' AND k.team_id = :team AND k.project_id = CAST(:project AS uuid))
-                OR k.scope = 'organization')""";
+            (k.scope = 'global'
+                OR (k.scope = 'project' AND k.project_id = CAST(:project AS uuid)))""";
     private static final String ATTRIBUTE_FILTER = """
             (CAST(:phase AS text) IS NULL OR k.phase = CAST(:phase AS text))
               AND (CAST(:type AS text) IS NULL OR k.type = CAST(:type AS text))""";
@@ -72,13 +70,11 @@ public class KnowledgeService {
 
     private final JdbcClient jdbc;
     private final EmbeddingProvider embeddings;
-    private final TeamService teams;
     private final ProjectService projects;
 
-    public KnowledgeService(JdbcClient jdbc, EmbeddingProvider embeddings, TeamService teams, ProjectService projects) {
+    public KnowledgeService(JdbcClient jdbc, EmbeddingProvider embeddings, ProjectService projects) {
         this.jdbc = jdbc;
         this.embeddings = embeddings;
-        this.teams = teams;
         this.projects = projects;
     }
 
@@ -90,20 +86,20 @@ public class KnowledgeService {
         if (knowledge.phase() != null) {
             requireLength("Fase", knowledge.phase(), MAX_LABEL_CHARS);
         }
-        teams.get(knowledge.teamId());
         if (knowledge.scope() == Scope.PROJECT && knowledge.projectId() == null) {
             throw new IllegalArgumentException("Kennis met bereik PROJECT heeft een projectId nodig");
         }
-        if (knowledge.projectId() != null
-                && !projects.get(knowledge.projectId()).teamId().equals(knowledge.teamId())) {
-            throw new IllegalArgumentException("Project hoort niet bij team " + knowledge.teamId());
+        if (knowledge.scope() == Scope.GLOBAL && knowledge.projectId() != null) {
+            throw new IllegalArgumentException("Globale kennis hoort bij geen project; laat projectId weg");
+        }
+        if (knowledge.projectId() != null) {
+            projects.get(knowledge.projectId());
         }
         float[] vector = embeddings.embed(knowledge.title() + "\n" + knowledge.content());
-        return jdbc.sql("INSERT INTO knowledge_items (team_id, project_id, scope, phase, type, title, content, "
+        return jdbc.sql("INSERT INTO knowledge_items (project_id, scope, phase, type, title, content, "
                         + "embedding, embedding_model, source_run_id) "
-                        + "VALUES (:team, :project, :scope, :phase, :type, :title, :content, "
+                        + "VALUES (:project, :scope, :phase, :type, :title, :content, "
                         + "CAST(:embedding AS vector), :model, :run) RETURNING " + COLUMNS)
-                .param("team", knowledge.teamId())
                 .param("project", knowledge.projectId())
                 .param("scope", knowledge.scope().name().toLowerCase(Locale.ROOT))
                 .param("phase", knowledge.phase())
@@ -126,10 +122,10 @@ public class KnowledgeService {
     }
 
     /**
-     * Overzicht van kennis die een team mag zien, nieuwste eerst. Zonder status worden gearchiveerde items
-     * weggelaten; met status=archived zie je juist die.
+     * Overzicht van de kennis die voor een project geldt (globaal plus die van het project), nieuwste eerst.
+     * Zonder status worden gearchiveerde items weggelaten; met status=archived zie je juist die.
      */
-    public List<KnowledgeItem> list(UUID teamId, UUID projectId, String status, String phase, String type, int limit) {
+    public List<KnowledgeItem> list(UUID projectId, String status, String phase, String type, int limit) {
         String normalized = status == null || status.isBlank() ? null : requireStatus(status);
         int max = Math.max(1, Math.min(limit, 200));
         return jdbc.sql("SELECT " + COLUMNS + " FROM knowledge_items k WHERE " + SCOPE_FILTER
@@ -137,7 +133,6 @@ public class KnowledgeService {
                         + " AND ((CAST(:status AS text) IS NULL AND k.status <> 'archived')"
                         + " OR k.status = CAST(:status AS text))"
                         + " ORDER BY k.created_at DESC, k.id LIMIT :limit")
-                .param("team", teamId)
                 .param("project", projectId)
                 .param("phase", phase)
                 .param("type", type)
@@ -186,11 +181,11 @@ public class KnowledgeService {
 
     /**
      * Hybride zoeken: vectorzoeken en tekstzoeken worden gecombineerd met reciprocal rank fusion en
-     * gewogen met de zekerheid van het item. Een team ziet zijn eigen team-kennis, de project-kennis
-     * van het opgegeven project en organisatiebrede kennis.
+     * gewogen met de zekerheid van het item. Je krijgt globale kennis en de kennis van het opgegeven
+     * project; zonder project alleen de globale.
      */
     @Transactional(readOnly = true)
-    public List<SearchHit> search(UUID teamId, UUID projectId, String query, String phase, String type, int limit) {
+    public List<SearchHit> search(UUID projectId, String query, String phase, String type, int limit) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("Zoekvraag mag niet leeg zijn");
         }
@@ -229,7 +224,7 @@ public class KnowledgeService {
                     ORDER BY ts_rank_cd(k.search_tsv, q.query) DESC
                     LIMIT :candidates
                 )
-                SELECT k.id, k.team_id, k.project_id, k.scope, k.phase, k.type, k.title, k.content,
+                SELECT k.id, k.project_id, k.scope, k.phase, k.type, k.title, k.content,
                        k.embedding_model, k.confidence, k.usage_count, k.success_count, k.source_run_id,
                        k.status, k.created_at,
                        (coalesce(1.0 / (:rrf + vec.rn), 0) + coalesce(1.0 / (:rrf + fts.rn), 0))
@@ -245,7 +240,6 @@ public class KnowledgeService {
 
         RowMapper<KnowledgeItem> items = itemMapper();
         return jdbc.sql(sql)
-                .param("team", teamId)
                 .param("project", projectId)
                 .param("phase", phase)
                 .param("type", type)
@@ -318,7 +312,7 @@ public class KnowledgeService {
 
     private RowMapper<KnowledgeItem> itemMapper() {
         return (rs, i) -> new KnowledgeItem(
-                Rows.uuid(rs, "id"), Rows.uuid(rs, "team_id"), Rows.uuid(rs, "project_id"),
+                Rows.uuid(rs, "id"), Rows.uuid(rs, "project_id"),
                 Scope.valueOf(rs.getString("scope").toUpperCase(Locale.ROOT)),
                 rs.getString("phase"), rs.getString("type"), rs.getString("title"), rs.getString("content"),
                 rs.getString("embedding_model"), rs.getFloat("confidence"),

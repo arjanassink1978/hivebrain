@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.techchamps.hivebrain.common.NotFoundException;
 import io.techchamps.hivebrain.common.Rows;
-import io.techchamps.hivebrain.project.Project;
 import io.techchamps.hivebrain.project.ProjectService;
 import io.techchamps.hivebrain.run.RunModels.Event;
 import io.techchamps.hivebrain.run.RunModels.Run;
@@ -27,7 +26,7 @@ import java.util.UUID;
 public class RunService {
 
     private static final String RUN_COLUMNS =
-            "id, team_id, project_id, title, description, status, current_phase, started_at, finished_at";
+            "id, project_id, title, description, status, current_phase, started_at, finished_at";
     private static final String STEP_COLUMNS =
             "id, run_id, phase, agent, attempt, status, gate_outcome, approval, started_at, finished_at";
     private static final String EVENT_COLUMNS =
@@ -45,10 +44,9 @@ public class RunService {
 
     @Transactional
     public Run start(UUID projectId, String title, String description) {
-        Project project = projects.get(projectId);
-        Run run = jdbc.sql("INSERT INTO workflow_runs (team_id, project_id, title, description) "
-                        + "VALUES (:team, :project, :title, :description) RETURNING " + RUN_COLUMNS)
-                .param("team", project.teamId())
+        projects.get(projectId);
+        Run run = jdbc.sql("INSERT INTO workflow_runs (project_id, title, description) "
+                        + "VALUES (:project, :title, :description) RETURNING " + RUN_COLUMNS)
                 .param("project", projectId)
                 .param("title", title)
                 .param("description", description)
@@ -211,7 +209,7 @@ public class RunService {
 
     private RowMapper<Run> runMapper() {
         return (rs, i) -> new Run(
-                Rows.uuid(rs, "id"), Rows.uuid(rs, "team_id"), Rows.uuid(rs, "project_id"),
+                Rows.uuid(rs, "id"), Rows.uuid(rs, "project_id"),
                 rs.getString("title"), rs.getString("description"),
                 RunStatus.valueOf(rs.getString("status")), rs.getString("current_phase"),
                 Rows.instant(rs, "started_at"), Rows.instant(rs, "finished_at"));
