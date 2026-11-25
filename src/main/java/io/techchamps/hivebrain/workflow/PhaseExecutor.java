@@ -184,11 +184,13 @@ public class PhaseExecutor {
     private void perform(Job job) {
         Phase phase = Phase.parse(job.step().phase()).orElseThrow();
         try {
+            String base = new GitRepo(job.dir()).head();
             Outcome outcome = work(phase, job);
             ObjectNode commits = mapper.createObjectNode();
             if (phase != Phase.DESIGN) {
                 commits.put(job.repository(), new GitRepo(job.dir()).commitAll(
                         "hivebrain: " + phase + " (poging " + job.step().attempt() + ") voor " + job.run().title()));
+                reportResult(phase, job, job.dir(), base);
             }
             outcome.details().put("passed", outcome.passed()).put("summary", outcome.summary());
             runs.updateStep(job.step().id(),
@@ -207,6 +209,7 @@ public class PhaseExecutor {
         final Job job;
         Job inWorktree;
         Path worktree;
+        String base;
         String branch;
         Outcome failure;
 
@@ -234,6 +237,7 @@ public class PhaseExecutor {
                     lane.branch = branch + "-" + lane.phase().name().toLowerCase();
                     main.addWorktree(lane.worktree, lane.branch, branch);
                     lane.inWorktree = lane.job.withDir(lane.worktree);
+                    lane.base = new GitRepo(lane.worktree).head();
                 } catch (java.io.IOException | RuntimeException e) {
                     lane.failure = Outcome.of(false, "Kon geen eigen werkmap maken voor " + lane.phase() + ": " + e.getMessage(),
                             mapper.createObjectNode());
@@ -282,6 +286,9 @@ public class PhaseExecutor {
             }
             new GitRepo(lane.worktree).commitAll("hivebrain: " + lane.phase() + " (poging " + lane.job.step().attempt()
                     + ") voor " + lane.job.run().title());
+            if (lane.base != null) {
+                reportResult(lane.phase(), lane.job, lane.worktree, lane.base);
+            }
         } catch (RuntimeException e) {
             log.warn("Fase {} van run {} mislukte", lane.phase(), lane.job.run().id(), e);
             lane.failure = Outcome.of(false, "Uitvoering mislukte: " + e.getMessage(), mapper.createObjectNode());
@@ -482,7 +489,8 @@ public class PhaseExecutor {
         runs.addEvent(job.run().id(), job.step().id(), "agent.prompt", mapper.createObjectNode()
                 .put("phase", phase.name()).put("agent", phase.agent()).put("attempt", job.step().attempt())
                 .put("iteration", iteration).put("task", cap(task)).put("feedback", feedback == null ? null : cap(feedback))
-                .put("knowledgeItems", hits.size()).put("prompt", cap(prompt)), 0, 0, BigDecimal.ZERO);
+                .put("knowledgeItems", hits.size()).put("prompt", cap(prompt))
+                .set("inputs", handoff(job, phase)), 0, 0, BigDecimal.ZERO);
         live.onEvent("agent.started", mapper.createObjectNode().put("requestedModel", choice.model())
                 .put("modelTier", choice.tier()).put("modelReason", choice.reason()).put("workDir", job.home().toString()));
         AgentResult result = agent.run(new AgentRequest(job.dir(), skills.load(phase.skill()), prompt,
@@ -502,6 +510,56 @@ public class PhaseExecutor {
         runs.addEvent(job.run().id(), job.step().id(), "agent.call", payload,
                 (int) result.inputTokens(), (int) result.outputTokens(), BigDecimal.valueOf(result.costUsd()));
         return result;
+    }
+
+    private static final java.util.regex.Pattern TEST_METHOD = java.util.regex.Pattern.compile(
+            "@(?:Test|ParameterizedTest|RepeatedTest)\\b[^\\n]*\\n(?:\\s*@[^\\n]*\\n)*\\s*(?:public |protected |private )?(?:static )?void\\s+(\\w+)");
+
+    /** Wat eerdere fasen (en hun agents) aan deze agent doorgeven, via het ontwerp en de branch. */
+    private com.fasterxml.jackson.databind.node.ArrayNode handoff(Job job, Phase phase) {
+        var list = mapper.createArrayNode();
+        try {
+            runs.detail(job.run().id()).steps().stream()
+                    .filter(st -> st.status() == io.techchamps.hivebrain.run.RunModels.StepStatus.APPROVED && !st.phase().equals(phase.name()))
+                    .map(st -> st.agent() + " (" + st.phase() + ")").distinct().forEach(list::add);
+        } catch (RuntimeException e) {
+            log.debug("Kon de doorgegeven fases niet bepalen", e);
+        }
+        return list;
+    }
+
+    /** Legt vast welke bestanden (en tests) een fase heeft gemaakt of aangepast; de flow toont dat per fase. */
+    private void reportResult(Phase phase, Job job, Path dir, String base) {
+        try {
+            GitRepo repo = new GitRepo(dir);
+            String head = repo.head();
+            var files = mapper.createArrayNode();
+            int tests = 0;
+            String diff = repo.git("diff", "--name-status", base, head);
+            for (String line : diff.split("\n")) {
+                String[] parts = line.split("\t");
+                if (parts.length < 2) {
+                    continue;
+                }
+                String path = parts[parts.length - 1];
+                boolean isTest = path.contains("src/test/") || path.matches(".*Tests?\\.java");
+                var file = mapper.createObjectNode().put("path", path).put("status", parts[0].substring(0, 1)).put("test", isTest);
+                var names = file.putArray("tests");
+                if (isTest && path.endsWith(".java") && !parts[0].startsWith("D")) {
+                    var m = TEST_METHOD.matcher(java.nio.file.Files.readString(dir.resolve(path)));
+                    while (m.find()) {
+                        names.add(m.group(1));
+                        tests++;
+                    }
+                }
+                files.add(file);
+            }
+            runs.addEvent(job.run().id(), job.step().id(), "phase.result", mapper.createObjectNode()
+                    .put("phase", phase.name()).put("testCount", tests).put("fileCount", files.size()).set("files", files),
+                    0, 0, BigDecimal.ZERO);
+        } catch (java.io.IOException | RuntimeException e) {
+            log.debug("Kon het resultaat van fase {} niet vastleggen", phase, e);
+        }
     }
 
     private static final int MAX_TEXT = 20_000;

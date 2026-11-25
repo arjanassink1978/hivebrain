@@ -63,6 +63,22 @@
   #plan { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); font-size: 13px; }
   #plan.proposal { border-color: var(--amber); }
   #plan b { font-family: ui-monospace, Menlo, monospace; font-weight: 600; }
+  #comms { max-height: 520px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+  .bubble { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel2); max-width: 92%; min-width: 0; cursor: pointer; }
+  .bubble.right { align-self: flex-end; background: #14281f; border-color: #24543d; }
+  .bubble.user { align-self: center; background: #2a2414; border-color: #5a4a1d; }
+  .bubble .who { font: 600 11px ui-monospace, Menlo, monospace; color: var(--dim); display: flex; gap: 8px; flex-wrap: wrap; }
+  .bubble .who b { color: var(--text); }
+  .bubble .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; margin-top: 4px; max-height: 92px; overflow: hidden; }
+  .bubble.open .body { max-height: 420px; overflow: auto; }
+  .bubble .via { color: var(--cyan); font-size: 11px; margin-top: 4px; }
+  .chip { display: inline-block; padding: 2px 8px; border-radius: 6px; background: #20293f; font: 600 11px ui-monospace, Menlo, monospace; margin: 0 6px 4px 0; }
+  .chip.ok { color: var(--green); } .chip.bad { color: var(--red); } .chip.warn { color: var(--amber); }
+  .resphase { border-top: 1px solid #1d2438; padding: 8px 0; }
+  .resphase h3 { margin: 0 0 6px; font-size: 13px; }
+  .resfile { font: 12px ui-monospace, Menlo, monospace; display: flex; gap: 8px; cursor: pointer; overflow-wrap: anywhere; }
+  .resfile .st { flex: none; width: 14px; color: var(--amber); } .resfile .st.A { color: var(--green); }
+  .tests { margin: 2px 0 6px 22px; font: 12px ui-monospace, Menlo, monospace; color: #cdd3e6; }
   .open { color: var(--blue); cursor: pointer; flex: none; font-size: 11px; }
 </style>
 </head>
@@ -92,6 +108,14 @@
     </h2>
     <div id="plan" hidden></div>
     <div id="stage"><canvas id="cv"></canvas></div>
+  </section>
+  <section class="card wide">
+    <h2>Communicatie <span class="dim" style="text-transform:none;letter-spacing:0">Hivebrain, agents en jij · klik op een bericht voor de volledige tekst</span></h2>
+    <div id="comms"></div>
+  </section>
+  <section class="card wide">
+    <h2>Resultaat per fase <span class="dim" style="text-transform:none;letter-spacing:0">scores, gemaakte tests en gewijzigde bestanden</span></h2>
+    <div id="results"></div>
   </section>
   <section class="card">
     <h2>Wat de agents deden <span id="log-scope" class="dim" style="text-transform:none;letter-spacing:0"></span>
@@ -184,8 +208,10 @@ function applyEvent(r, ev, live) {
     pushLog(r, { at: ev.at, phase: pl.phase, kind: 'action', tool: pl.tool, input: pl.input || {}, result: pl.result || '', error: !!pl.error });
     if (live) graphActionDone(r, pl);
     else graphFileSeed(r, pl);
+  } else if (t === 'phase.result') {
+    (r.results = r.results || {})[pl.phase] = pl;
   } else if (t === 'agent.prompt') {
-    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'send', task: pl.task || '', feedback: pl.feedback || '', prompt: pl.prompt || '',
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'send', inputs: pl.inputs || [], task: pl.task || '', feedback: pl.feedback || '', prompt: pl.prompt || '',
       knowledge: pl.knowledgeItems || 0, attempt: pl.attempt, iteration: pl.iteration });
   } else if (t === 'gate.result') {
     const g = r.gates && r.gates.get(pl.phase + pl.label); if (g) { g.done = true; r.gates.delete(pl.phase + pl.label); }
@@ -209,8 +235,9 @@ function applyEvent(r, ev, live) {
       else { p.status = pl.status; if (['APPROVED', 'FAILED', 'REJECTED'].includes(pl.status)) p.finishedAt = ev.at; }
     }
     const gate = pl.gateOutcome && pl.gateOutcome.summary ? ' · ' + first(pl.gateOutcome.summary) : '';
+    if (p && pl.gateOutcome) p.gate = pl.gateOutcome;
     const gateFull = pl.gateOutcome && pl.gateOutcome.summary ? pl.gateOutcome.summary : '';
-    pushLog(r, { at: ev.at, phase: p ? p.name : null, kind: 'step', full: gateFull.includes('\n') ? gateFull : '', comment: pl.approval && pl.approval.comment || pl.comment || '', text: (p ? p.name + ' ' : '') + t.replace('step.', '') + (pl.attempt ? ' (poging ' + pl.attempt + ')' : '') + gate });
+    pushLog(r, { at: ev.at, phase: p ? p.name : null, kind: 'step', stepType: t, appr: pl.approval || null, gateSummary: pl.gateOutcome && pl.gateOutcome.summary || '', full: gateFull.includes('\n') ? gateFull : '', comment: pl.approval && pl.approval.comment || pl.comment || '', text: (p ? p.name + ' ' : '') + t.replace('step.', '') + (pl.attempt ? ' (poging ' + pl.attempt + ')' : '') + gate });
   }
 }
 const planText = plan => plan.stages.map(st => st.join(' | ')).join(' → ');
@@ -523,9 +550,97 @@ function textDetail(parts) {
   return box;
 }
 
+/* ================= communicatie en resultaten ================= */
+const agentOf = (r, phase) => (r.phases[phase] && r.phases[phase].agent) || (phase || '').toLowerCase() + '-agent';
+let commsKey = '';
+function renderComms(r) {
+  const box = $('comms');
+  if (!r) { box.replaceChildren(); return; }
+  const msgs = [];
+  for (const e of r.log) {
+    if (selectedPhase && e.phase !== selectedPhase) continue;
+    const agent = e.phase ? agentOf(r, e.phase) : '';
+    if (e.kind === 'send') {
+      msgs.push({ at: e.at, from: 'Hivebrain', to: agent, phase: e.phase, text: e.task + (e.feedback ? '\n\nFeedback van vorige poging:\n' + e.feedback : ''),
+        via: e.inputs && e.inputs.length ? 'Hivebrain geeft mee uit eerdere fasen: ' + e.inputs.join(', ') + (e.knowledge ? ' · plus ' + e.knowledge + ' kennisitems' : '') : (e.knowledge ? e.knowledge + ' kennisitems meegegeven' : '') });
+    } else if (e.kind === 'done') {
+      msgs.push({ at: e.at, from: agent, to: 'Hivebrain', phase: e.phase, right: true, text: e.output || e.error || e.text, via: e.text });
+    } else if (e.kind === 'step' && e.stepType && e.gateSummary) {
+      msgs.push({ at: e.at, from: 'Hivebrain', to: 'jou', phase: e.phase, text: e.gateSummary, via: 'uitkomst van de controle · ' + e.stepType.replace('step.', '') });
+    }
+    if (e.kind === 'step' && e.appr) {
+      msgs.push({ at: e.at, from: 'jij', to: 'Hivebrain', phase: e.phase, user: true, text: (e.appr.approved ? 'Goedgekeurd' : 'Afgekeurd') + (e.appr.comment ? ': ' + e.appr.comment : '') });
+    }
+  }
+  const key = r.id + '|' + selectedPhase + '|' + msgs.length + '|' + expanded.size;
+  if (key === commsKey) return;
+  commsKey = key;
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  box.replaceChildren();
+  msgs.slice(-150).forEach((m, i) => {
+    const b = document.createElement('div'); b.className = 'bubble' + (m.right ? ' right' : '') + (m.user ? ' user' : '');
+    const k = 'c' + m.at + m.from + m.to + i;
+    if (expanded.has(k)) b.classList.add('open');
+    const who = document.createElement('div'); who.className = 'who';
+    const a = document.createElement('b'); a.textContent = m.from; const arrow = document.createTextNode('→'); const c = document.createElement('b'); c.textContent = m.to;
+    const t = document.createElement('span'); t.textContent = new Date(m.at).toLocaleTimeString('nl-NL') + (m.phase ? ' · ' + m.phase.replace('_', ' ') : '');
+    who.append(a, arrow, c, t);
+    const body = document.createElement('div'); body.className = 'body'; body.textContent = m.text || '';
+    b.append(who, body);
+    if (m.via) { const v = document.createElement('div'); v.className = 'via'; v.textContent = m.via; b.append(v); }
+    b.onclick = () => { expanded.has(k) ? expanded.delete(k) : expanded.add(k); renderComms(runs.get(selected)); };
+    box.append(b);
+  });
+  if (!msgs.length) box.textContent = 'Nog geen berichten.';
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+let resKey = '';
+function renderResults(r) {
+  const box = $('results');
+  if (!r) { box.replaceChildren(); return; }
+  const key = r.id + '|' + PHASES.map(n => { const p = r.phases[n], x = r.results && r.results[n]; return (p.status || '') + (p.gate ? JSON.stringify(p.gate).length : 0) + (x ? x.fileCount + ':' + x.testCount : ''); }).join(',') + '|' + expanded.size;
+  if (key === resKey) return;
+  resKey = key;
+  box.replaceChildren();
+  for (const n of PHASES) {
+    const p = r.phases[n], x = r.results && r.results[n], g = p.gate || {};
+    if (!p.status && !x) continue;
+    const sec = document.createElement('div'); sec.className = 'resphase';
+    const h = document.createElement('h3'); h.textContent = n.replace('_', ' ') + (p.agent ? ' · ' + p.agent : '') + (p.attempt ? ' · poging ' + p.attempt : ''); sec.append(h);
+    const chip = (text, cls) => { const c = document.createElement('span'); c.className = 'chip ' + (cls || ''); c.textContent = text; sec.append(c); };
+    if (g.summary) chip(first(g.summary), g.passed ? 'ok' : 'bad');
+    if (g.mutationScore != null) chip('mutation score ' + Number(g.mutationScore).toFixed(1) + '% (drempel ' + g.threshold + '%)', g.mutationScore >= g.threshold ? 'ok' : 'warn');
+    if (g.survivors != null) chip(g.survivors + ' overlevende mutanten', g.survivors ? 'warn' : 'ok');
+    if (g.iterations != null) chip(g.iterations + ' iteratie(s)');
+    if (g.lineCoverage != null) chip('line coverage ' + Number(g.lineCoverage).toFixed(1) + '% (drempel ' + g.threshold + '%)', g.lineCoverage >= g.threshold ? 'ok' : 'warn');
+    if (g.compiles != null) chip(g.compiles ? 'compileert' : 'compileert niet', g.compiles ? 'ok' : 'bad');
+    if (g.testsPassed != null) chip(g.testsPassed ? 'tests slagen' : 'tests falen', g.testsPassed ? 'ok' : 'bad');
+    if (x) {
+      if (x.testCount) chip(x.testCount + ' tests gemaakt', 'ok');
+      chip(x.fileCount + ' bestanden gewijzigd');
+      for (const f of x.files) {
+        const row = document.createElement('div'); row.className = 'resfile';
+        const st = document.createElement('span'); st.className = 'st ' + f.status; st.textContent = f.status;
+        const name = document.createElement('span'); name.textContent = f.path + (f.tests.length ? '  (' + f.tests.length + ' tests)' : '');
+        row.append(st, name);
+        const k = 'r' + n + f.path;
+        row.onclick = () => { if (!f.tests.length) { openInIde((r.workDir || '') + '/' + f.path); return; } expanded.has(k) ? expanded.delete(k) : expanded.add(k); renderResults(runs.get(selected)); };
+        sec.append(row);
+        if (expanded.has(k) && f.tests.length) {
+          const t = document.createElement('div'); t.className = 'tests'; t.textContent = f.tests.join('\n'); t.style.whiteSpace = 'pre-wrap'; sec.append(t);
+        }
+      }
+    }
+    box.append(sec);
+  }
+  if (!box.childElementCount) box.textContent = 'Nog geen resultaten.';
+}
+
 let logKey = '';
 function renderLog(force) {
   const box = $('log'), r = runs.get(selected);
+  renderComms(r); renderResults(r);
   $('log-scope').textContent = selectedPhase ? '· ' + selectedPhase : '';
   $('clear-filter').hidden = !selectedPhase;
   if (!r) { box.replaceChildren(); return; }
