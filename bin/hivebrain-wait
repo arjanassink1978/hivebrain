@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Wacht tot een run niet meer BUSY is en print dan de status.
+
+Gebruik: bin/hivebrain-wait <runId> [timeout-seconden, standaard 1800]
+Bedoeld om in Claude Code als achtergrondcommando te draaien na start_feature, execute_next of approve: zodra de fase
+klaar is (wacht op goedkeuring, mislukt, geëscaleerd of voltooid) eindigt dit script en meldt Claude het resultaat
+vanzelf, zonder dat de gebruiker om status hoeft te vragen. Alleen standaardbibliotheek.
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+
+run_id = sys.argv[1]
+timeout = int(sys.argv[2]) if len(sys.argv) > 2 else 1800
+url = os.environ.get("HIVEBRAIN_MCP_URL", "http://127.0.0.1:8080/mcp")
+body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "status", "arguments": {"runId": run_id}}}).encode()
+
+
+def status():
+    req = urllib.request.Request(url, body, {"Content-Type": "application/json", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)["result"]["content"][0]["text"]
+
+
+deadline = time.time() + timeout
+text = ""
+while time.time() < deadline:
+    try:
+        text = status()
+    except Exception as e:  # Hivebrain herstart of is even weg: blijf proberen
+        text = f"(status niet bereikbaar: {e})"
+    else:
+        m = re.search(r"volgende:\s*(\w+)", text)
+        if m and m.group(1) != "BUSY":
+            print(text)
+            sys.exit(0)
+    time.sleep(10)
+
+print(f"Time-out na {timeout}s, fase draait nog.\n{text}")
+sys.exit(1)

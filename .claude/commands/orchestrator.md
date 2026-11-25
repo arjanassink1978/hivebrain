@@ -13,8 +13,11 @@ Opdracht van de gebruiker: $ARGUMENTS
 
 1. Nieuwe feature: roep `start_feature` aan met een korte titel en de eisen van de gebruiker. De eerste fase (ontwerp)
    draait op de achtergrond.
-2. Volg de voortgang met `status`; een fase kan enkele minuten duren. Poll niet agressief.
-3. Toon het resultaat aan de gebruiker (`show_artifact` met `ontwerp` of `mutation-rapport`, en de samenvatting uit
+2. Wacht niet op de gebruiker: direct na `start_feature`, `execute_next` of `approve` met een volgende fase draai je
+   `bin/hivebrain-wait <runId>` (absoluut pad in deze repository) als **achtergrondcommando** (`run_in_background`).
+   Het eindigt zodra de fase klaar is en je wordt dan automatisch teruggeroepen. Poll niet zelf met `status`.
+   Meld de gebruiker dat je op de achtergrond wacht en dat hij ondertussen gewoon verder kan.
+3. Als het wachtcommando klaar is: toon het resultaat aan de gebruiker (`show_artifact` met `ontwerp` of `mutation-rapport`, en de samenvatting uit
    `status`) en vraag om goedkeuring. Roep `approve` of `reject` alleen aan als de gebruiker dat zegt. Bij afkeuren
    geef je de reden mee; die gaat als feedback naar de volgende poging.
 4. Na goedkeuring start `execute_next` de volgende fase. Herhaal tot `status` COMPLETE meldt.
