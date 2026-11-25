@@ -15,7 +15,7 @@ import java.util.List;
  * zonder kosten) kan draaien. De unit-test-agent schrijft bewust tests zonder grenswaarden; pas de mutation-agent
  * voegt die toe.
  */
-class FakeAgentRuntime implements AgentRuntime {
+public class FakeAgentRuntime implements AgentRuntime {
 
     final List<AgentRequest> calls = new ArrayList<>();
     boolean failNextUnitTests;

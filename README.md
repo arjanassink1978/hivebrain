@@ -34,6 +34,29 @@ Anna doet het ontwerp, Bob de code, Chris de tests. De overdracht loopt via het 
   starten, anders zou hij de kennis van de anderen niet meer vinden. Hetzelfde geldt voor het databaseschema: een
   installatie die achterloopt op het schema weigert te starten.
 
+## Praten met de orchestrator vanuit je repository (MCP)
+
+Je hoeft geen API aan te roepen. Hivebrain is een MCP-server (`http://127.0.0.1:8080/mcp`); Claude Code en GitHub
+Copilot (VS Code, JetBrains) roepen de tools aan terwijl jij gewoon in je repository praat:
+
+> "Bouw een feature: gratis verzending vanaf 50 euro" → de orchestrator maakt een run met een branch, laat de designer
+> aan het werk gaan en meldt wanneer het ontwerp klaar is. "Ziet er goed uit, ga door" → de volgende fase.
+
+Koppelen (eenmalig, Hivebrain moet draaien):
+
+- **Claude Code:** `claude mcp add --transport http hivebrain http://127.0.0.1:8080/mcp`, of kopieer
+  `integrations/claude-code/.mcp.json` naar de repository. Zet `integrations/claude-code/hivebrain.md` in
+  `.claude/skills/hivebrain/SKILL.md` voor een vaste werkwijze.
+- **Copilot:** kopieer `integrations/copilot/mcp.json` naar `.vscode/mcp.json` en voeg
+  `integrations/copilot/copilot-instructions.md` toe aan `.github/copilot-instructions.md`.
+
+Tools: `start_feature`, `status`, `execute_next`, `approve`, `reject`, `abandon`, `show_artifact`, `search_knowledge`,
+`add_knowledge`, `list_projects`, `create_project`. Je geeft nooit een id van een project of repository: Hivebrain
+herkent de repository aan de map (via de git-remote, in elke notatie), dus het lokale pad hoeft niet in de config.
+De server weigert verzoeken met een Origin van een andere host (DNS-rebinding) en luistert standaard alleen op
+`127.0.0.1`. Let op: dit zijn twee modellen die tokens kosten, het model in je chat en de agents die de orchestrator
+aanstuurt.
+
 ## Status: fase 2 (agents en pijplijn)
 
 Gate van fase 2: een feature gaat door alle fasen op een voorbeeldproject en de mutation score haalt de drempel binnen

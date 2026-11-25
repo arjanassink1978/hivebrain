@@ -1,0 +1,351 @@
+package io.techchamps.hivebrain.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.KnowledgeItem;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.NewKnowledge;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.Scope;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.SearchHit;
+import io.techchamps.hivebrain.knowledge.KnowledgeService;
+import io.techchamps.hivebrain.project.Project;
+import io.techchamps.hivebrain.project.ProjectService;
+import io.techchamps.hivebrain.run.ArtifactService;
+import io.techchamps.hivebrain.run.RunModels.ArtifactSummary;
+import io.techchamps.hivebrain.run.RunModels.Run;
+import io.techchamps.hivebrain.run.RunModels.RunDetail;
+import io.techchamps.hivebrain.run.RunModels.RunStatus;
+import io.techchamps.hivebrain.run.RunModels.Step;
+import io.techchamps.hivebrain.run.RunModels.StepStatus;
+import io.techchamps.hivebrain.run.RunService;
+import io.techchamps.hivebrain.workflow.NextAction;
+import io.techchamps.hivebrain.workflow.PhaseExecutor;
+import io.techchamps.hivebrain.workflow.WorkflowService;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+
+import static io.techchamps.hivebrain.mcp.McpTool.schema;
+
+/**
+ * De tools waarmee je vanuit je repository, in Claude Code of Copilot, met de orchestrator praat. Ze zijn een dunne
+ * laag over dezelfde services als de REST-API. Tools die bij een repository horen krijgen het pad van de huidige
+ * werkmap; het project volgt uit de git-remote van die map.
+ */
+@Component
+public class HivebrainTools {
+
+    private static final String PATH_HELP = "Absoluut pad van de huidige werkmap (de repository waarin je werkt)";
+
+    private final ObjectMapper mapper;
+    private final ProjectService projects;
+    private final RunService runs;
+    private final ArtifactService artifacts;
+    private final KnowledgeService knowledge;
+    private final PhaseExecutor executor;
+    private final WorkflowService workflow;
+    private final ProjectResolver resolver;
+
+    public HivebrainTools(ObjectMapper mapper, ProjectService projects, RunService runs, ArtifactService artifacts,
+                          KnowledgeService knowledge, PhaseExecutor executor, WorkflowService workflow,
+                          ProjectResolver resolver) {
+        this.mapper = mapper;
+        this.projects = projects;
+        this.runs = runs;
+        this.artifacts = artifacts;
+        this.knowledge = knowledge;
+        this.executor = executor;
+        this.workflow = workflow;
+        this.resolver = resolver;
+    }
+
+    public List<McpTool> all() {
+        return List.of(
+                new McpTool("start_feature",
+                        "Start een nieuwe feature in de repository waarin je werkt. Maakt een run met een eigen branch en "
+                                + "laat standaard meteen de eerste fase (ontwerp) uitvoeren door een agent. De agent werkt "
+                                + "op de achtergrond; volg de voortgang met status.",
+                        schema(mapper, new String[]{"path", "title"},
+                                "path", "string", PATH_HELP,
+                                "title", "string", "Korte titel van de feature",
+                                "description", "string", "Uitleg of eisen van de feature",
+                                "execute", "boolean", "Direct de eerste fase starten (standaard true)"),
+                        this::startFeature),
+                new McpTool("status",
+                        "Toon waar het werk staat: met runId één run, met path alle lopende runs van het project van "
+                                + "deze repository. Meldt per run wat de volgende stap is en de uitkomst van de laatste gate.",
+                        schema(mapper, new String[]{},
+                                "path", "string", PATH_HELP,
+                                "runId", "string", "Id van een run (optioneel)"),
+                        this::status),
+                new McpTool("execute_next",
+                        "Voer de volgende fase van een run uit in deze repository (ook als een collega de vorige fase deed). "
+                                + "Kan pas als de vorige fase is goedgekeurd of een poging mislukte. De agent draait op de achtergrond.",
+                        schema(mapper, new String[]{"runId", "path"},
+                                "runId", "string", "Id van de run",
+                                "path", "string", PATH_HELP),
+                        this::executeNext),
+                new McpTool("approve",
+                        "Keur de fase goed die op goedkeuring wacht. Doe dit pas nadat de gebruiker het resultaat heeft "
+                                + "gezien en akkoord is. Na de laatste fase wordt de run voltooid.",
+                        schema(mapper, new String[]{"runId"},
+                                "runId", "string", "Id van de run",
+                                "comment", "string", "Optionele opmerking"),
+                        a -> decide(a, Decision.APPROVE)),
+                new McpTool("reject",
+                        "Keur de fase af die op goedkeuring wacht. De opmerking gaat als feedback mee naar de volgende "
+                                + "poging; geef dus aan wat er beter moet.",
+                        schema(mapper, new String[]{"runId", "comment"},
+                                "runId", "string", "Id van de run",
+                                "comment", "string", "Wat er beter moet"),
+                        a -> decide(a, Decision.REJECT)),
+                new McpTool("abandon",
+                        "Laat een lopende fase los die nooit klaar komt, bijvoorbeeld omdat de machine waarop hij draaide "
+                                + "is uitgezet. Daarna kan de fase opnieuw.",
+                        schema(mapper, new String[]{"runId"},
+                                "runId", "string", "Id van de run",
+                                "comment", "string", "Reden"),
+                        a -> decide(a, Decision.ABANDON)),
+                new McpTool("show_artifact",
+                        "Toon een artefact van een run, bijvoorbeeld 'ontwerp' of 'mutation-rapport'. Zonder name volgt "
+                                + "een overzicht van de beschikbare artefacten.",
+                        schema(mapper, new String[]{"runId"},
+                                "runId", "string", "Id van de run",
+                                "name", "string", "Naam van het artefact (optioneel)"),
+                        this::showArtifact),
+                new McpTool("search_knowledge",
+                        "Zoek in het gedeelde brein naar kennis (conventies, patronen, eerdere lessen) voor het project "
+                                + "van deze repository.",
+                        schema(mapper, new String[]{"path", "query"},
+                                "path", "string", PATH_HELP,
+                                "query", "string", "Waar je naar zoekt",
+                                "phase", "string", "Beperk tot een fase, bijvoorbeeld CODE (optioneel)"),
+                        this::searchKnowledge),
+                new McpTool("add_knowledge",
+                        "Leg kennis vast in het gedeelde brein, bijvoorbeeld een conventie of een les. Nieuwe kennis start "
+                                + "als kandidaat tot een teamlid hem activeert.",
+                        schema(mapper, new String[]{"path", "title", "content", "type"},
+                                "path", "string", PATH_HELP,
+                                "title", "string", "Korte titel (max 200 tekens)",
+                                "content", "string", "De kennis zelf (max 4000 tekens)",
+                                "type", "string", "Soort, bijvoorbeeld convention, pattern of lesson",
+                                "phase", "string", "Fase waar het bij hoort (optioneel)",
+                                "global", "boolean", "Voor alle projecten in plaats van alleen dit project (standaard false)"),
+                        this::addKnowledge),
+                new McpTool("list_projects",
+                        "Toon alle projecten in het brein met hun repositories.",
+                        schema(mapper, new String[]{}),
+                        a -> listProjects()),
+                new McpTool("create_project",
+                        "Maak een project in het brein: een groep repositories (naam en remote-URL) waaraan het team samen "
+                                + "werkt. Daarna herkent Hivebrain die repositories vanuit hun map.",
+                        createProjectSchema(),
+                        this::createProject));
+    }
+
+    private ObjectNode createProjectSchema() {
+        ObjectNode schema = schema(mapper, new String[]{"name", "repositories"},
+                "name", "string", "Naam van het project");
+        ObjectNode items = schema.with("properties").putObject("repositories")
+                .put("type", "array").put("description", "De repositories van het project").putObject("items");
+        items.put("type", "object");
+        items.putObject("properties")
+                .set("name", mapper.createObjectNode().put("type", "string").put("description", "Naam van de repository"));
+        ((ObjectNode) items.get("properties")).set("remoteUrl",
+                mapper.createObjectNode().put("type", "string").put("description", "Git remote-URL (origin)"));
+        items.putArray("required").add("name").add("remoteUrl");
+        return schema;
+    }
+
+    // ---- tools ----
+
+    private String startFeature(JsonNode args) {
+        var match = resolver.resolve(text(args, "path"));
+        String title = required(args, "title");
+        Run run = runs.start(match.project().id(), title, optional(args, "description"));
+        StringBuilder sb = new StringBuilder("Run gestart voor project ").append(match.project().name())
+                .append(" (repository ").append(match.repository()).append(").\n")
+                .append("runId: ").append(run.id()).append("\nbranch: ").append(run.branch()).append('\n');
+        if (args.path("execute").asBoolean(true)) {
+            Step step = executor.start(run.id(), match.repository(), match.root());
+            sb.append("Fase ").append(step.phase()).append(" is gestart op de achtergrond (agent ")
+                    .append(step.agent()).append("). Vraag status om de uitkomst te zien.");
+        } else {
+            sb.append("Nog niets uitgevoerd; gebruik execute_next om de eerste fase te starten.");
+        }
+        return sb.toString();
+    }
+
+    private String status(JsonNode args) {
+        String runId = optional(args, "runId");
+        if (runId != null) {
+            return describe(runs.getRun(uuid(runId)), true);
+        }
+        var match = resolver.resolve(text(args, "path"));
+        List<Run> running = runs.listForProject(match.project().id(), RunStatus.RUNNING, 20);
+        if (running.isEmpty()) {
+            return "Project " + match.project().name() + ": geen lopende runs. Start er een met start_feature.";
+        }
+        StringBuilder sb = new StringBuilder("Project ").append(match.project().name()).append(": ")
+                .append(running.size()).append(" lopende run(s)\n\n");
+        running.forEach(r -> sb.append(describe(r, false)).append('\n'));
+        return sb.toString();
+    }
+
+    private String executeNext(JsonNode args) {
+        var match = resolver.resolve(text(args, "path"));
+        Run run = runs.getRun(uuid(required(args, "runId")));
+        if (!run.projectId().equals(match.project().id())) {
+            throw new IllegalArgumentException("Deze run hoort bij een ander project dan de repository waarin je zit");
+        }
+        Step step = executor.start(run.id(), match.repository(), match.root());
+        return "Fase " + step.phase() + " (poging " + step.attempt() + ") is gestart op de achtergrond door agent "
+                + step.agent() + ". Vraag status om de uitkomst te zien.";
+    }
+
+    private enum Decision { APPROVE, REJECT, ABANDON }
+
+    private String decide(JsonNode args, Decision decision) {
+        UUID runId = uuid(required(args, "runId"));
+        String comment = optional(args, "comment");
+        RunDetail detail = runs.detail(runId);
+        StepStatus wanted = decision == Decision.ABANDON ? StepStatus.RUNNING : StepStatus.WAITING_FOR_APPROVAL;
+        Step step = detail.steps().stream().filter(s -> s.status() == wanted).findFirst()
+                .orElseThrow(() -> new IllegalStateException(decision == Decision.ABANDON
+                        ? "Deze run heeft geen lopende fase om los te laten"
+                        : "Deze run heeft geen fase die op goedkeuring wacht. " + workflow.next(runId).message()));
+        switch (decision) {
+            case APPROVE -> workflow.approve(step.id(), comment);
+            case REJECT -> workflow.reject(step.id(), comment);
+            case ABANDON -> workflow.abandon(step.id(), comment);
+        }
+        return switch (decision) {
+            case APPROVE -> "Fase " + step.phase() + " goedgekeurd. " + workflow.next(runId).message();
+            case REJECT -> "Fase " + step.phase() + " afgekeurd. " + workflow.next(runId).message();
+            case ABANDON -> "Fase " + step.phase() + " losgelaten. " + workflow.next(runId).message();
+        };
+    }
+
+    private String showArtifact(JsonNode args) {
+        UUID runId = uuid(required(args, "runId"));
+        String name = optional(args, "name");
+        List<ArtifactSummary> list = artifacts.list(runId, name);
+        if (list.isEmpty()) {
+            return name == null ? "Deze run heeft nog geen artefacten." : "Geen artefact met naam " + name + " in deze run.";
+        }
+        if (name == null) {
+            StringBuilder sb = new StringBuilder("Artefacten:\n");
+            list.forEach(a -> sb.append("- ").append(a.name()).append(" (versie ").append(a.version()).append(", fase ")
+                    .append(a.phase()).append(")\n"));
+            return sb.toString();
+        }
+        ArtifactSummary latest = list.stream().max(Comparator.comparingInt(ArtifactSummary::version)).orElseThrow();
+        return artifacts.get(latest.id()).content();
+    }
+
+    private String searchKnowledge(JsonNode args) {
+        var match = resolver.resolve(text(args, "path"));
+        List<SearchHit> hits = knowledge.search(match.project().id(), required(args, "query"), optional(args, "phase"),
+                null, 5);
+        if (hits.isEmpty()) {
+            return "Geen kennis gevonden.";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (SearchHit hit : hits) {
+            KnowledgeItem item = hit.item();
+            sb.append("- ").append(item.title()).append(" [").append(item.type()).append(", ").append(item.status())
+                    .append("]: ").append(item.content().strip()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private String addKnowledge(JsonNode args) {
+        var match = resolver.resolve(text(args, "path"));
+        boolean global = args.path("global").asBoolean(false);
+        KnowledgeItem item = knowledge.add(new NewKnowledge(global ? null : match.project().id(),
+                global ? Scope.GLOBAL : Scope.PROJECT, optional(args, "phase"), required(args, "type"),
+                required(args, "title"), required(args, "content"), null));
+        return "Kennis vastgelegd als " + item.status() + " (id " + item.id() + ").";
+    }
+
+    private String listProjects() {
+        List<Project> all = projects.list();
+        if (all.isEmpty()) {
+            return "Nog geen projecten. Maak er een met create_project.";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Project p : all) {
+            sb.append("- ").append(p.name()).append(": ");
+            sb.append(String.join(", ", p.repositories().stream().map(r -> r.name() + " (" + r.remoteUrl() + ")").toList()));
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    private String createProject(JsonNode args) {
+        List<Project.RepositoryRef> repos = new ArrayList<>();
+        for (JsonNode r : args.path("repositories")) {
+            repos.add(new Project.RepositoryRef(required(r, "name"), required(r, "remoteUrl")));
+        }
+        Project project = projects.create(required(args, "name"), repos);
+        return "Project " + project.name() + " aangemaakt met " + repos.size() + " repository(s).";
+    }
+
+    // ---- hulpmiddelen ----
+
+    private String describe(Run run, boolean withSteps) {
+        NextAction next = workflow.next(run.id());
+        StringBuilder sb = new StringBuilder("Run \"").append(run.title()).append("\"\n")
+                .append("  runId: ").append(run.id()).append("\n  status: ").append(run.status())
+                .append("\n  branch: ").append(run.branch()).append("\n  volgende: ").append(next.type()).append(" - ")
+                .append(next.message()).append('\n');
+        List<Step> steps = runs.detail(run.id()).steps();
+        if (!steps.isEmpty()) {
+            Step last = steps.getLast();
+            sb.append("  laatste stap: ").append(last.phase()).append(" poging ").append(last.attempt()).append(", ")
+                    .append(last.status());
+            if (last.gateOutcome() != null && last.gateOutcome().hasNonNull("summary")) {
+                sb.append(" - ").append(abbreviate(last.gateOutcome().get("summary").asText()));
+            }
+            sb.append('\n');
+        }
+        if (withSteps) {
+            steps.forEach(s -> sb.append("    ").append(s.phase()).append(" #").append(s.attempt()).append(" ")
+                    .append(s.status()).append(" (").append(s.performedBy()).append(")\n"));
+        }
+        return sb.toString();
+    }
+
+    private static String abbreviate(String s) {
+        String firstLines = s.length() > 600 ? s.substring(0, 600) + "..." : s;
+        return firstLines.strip();
+    }
+
+    private static String text(JsonNode args, String name) {
+        return args.path(name).asText(null);
+    }
+
+    private static String optional(JsonNode args, String name) {
+        String v = args.path(name).asText(null);
+        return v == null || v.isBlank() ? null : v;
+    }
+
+    private static String required(JsonNode args, String name) {
+        String v = optional(args, name);
+        if (v == null) {
+            throw new IllegalArgumentException("Parameter " + name + " is verplicht");
+        }
+        return v;
+    }
+
+    private static UUID uuid(String value) {
+        try {
+            return UUID.fromString(value);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Geen geldig id: " + value);
+        }
+    }
+}

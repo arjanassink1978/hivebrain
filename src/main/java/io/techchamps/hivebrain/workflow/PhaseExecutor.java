@@ -80,30 +80,44 @@ public class PhaseExecutor {
 
     /** Claimt de volgende stap en voert hem op de achtergrond uit. Geeft de lopende stap meteen terug. */
     public Step start(UUID runId, String repository) {
-        Job job = claim(runId, repository);
+        return start(runId, repository, null);
+    }
+
+    /** Als {@link #start(UUID, String)}, maar de agent werkt in {@code dir} in plaats van het geconfigureerde pad. */
+    public Step start(UUID runId, String repository, Path dir) {
+        Job job = claim(runId, repository, dir);
         background.submit(() -> perform(job));
         return job.step();
     }
 
     /** Claimt de volgende stap en wacht tot hij klaar is. Voor tests en scripts. */
     public Step startAndWait(UUID runId, String repository) {
-        Job job = claim(runId, repository);
+        Job job = claim(runId, repository, null);
         perform(job);
         return runs.getStep(job.step().id());
     }
 
-    private Job claim(UUID runId, String repository) {
+    private Job claim(UUID runId, String repository, Path explicitDir) {
         Run run = runs.getRun(runId);
         Project project = projects.get(run.projectId());
         NextAction action = engine.decide(runs.detail(runId).steps(), project.thresholds().maxAttempts());
         if (!action.canExecute()) {
             throw new IllegalStateException("Er is nu niets uit te voeren voor run " + runId + ": " + action.message());
         }
-        LocalRepositories.Status repo = pickRepository(project, repository);
-        GitRepo git = new GitRepo(Path.of(repo.localPath()));
-        git.checkoutOrCreate(run.branch());
+        String repoName;
+        Path dir;
+        if (explicitDir != null) {
+            // De aanroeper zit al in de kloon (bijvoorbeeld via MCP); dan is geen configuratie nodig.
+            repoName = repository;
+            dir = explicitDir;
+        } else {
+            LocalRepositories.Status repo = pickRepository(project, repository);
+            repoName = repo.name();
+            dir = Path.of(repo.localPath());
+        }
+        new GitRepo(dir).checkoutOrCreate(run.branch());
         Step step = runs.startStep(runId, action.phase().name(), action.phase().agent());
-        return new Job(step, run, project, repo.name(), Path.of(repo.localPath()), action.previous());
+        return new Job(step, run, project, repoName, dir, action.previous());
     }
 
     private LocalRepositories.Status pickRepository(Project project, String name) {
