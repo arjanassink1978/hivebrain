@@ -40,6 +40,8 @@ public class HivebrainTools {
 
     private static final String PATH_HELP = "Absoluut pad van de huidige werkmap (de repository waarin je werkt)";
 
+    private static final String PROJECT_HELP = "Naam van een project (zie list_projects); alternatief voor path";
+
     private final ObjectMapper mapper;
     private final ProjectService projects;
     private final RunService runs;
@@ -75,10 +77,13 @@ public class HivebrainTools {
                                 "execute", "boolean", "Direct de eerste fase starten (standaard true)"),
                         this::startFeature),
                 new McpTool("status",
-                        "Toon waar het werk staat: met runId één run, met path alle lopende runs van het project van "
-                                + "deze repository. Meldt per run wat de volgende stap is en de uitkomst van de laatste gate.",
+                        "Toon waar het werk staat: met runId één run, met project alle lopende runs van dat project "
+                                + "(naam, ook vanuit een repository die er zelf niet bij hoort), met path die van het project van "
+                                + "deze repository. Zonder project en met een onbekende repository volgt een overzicht van alle "
+                                + "projecten. Meldt per run wat de volgende stap is en de uitkomst van de laatste gate.",
                         schema(mapper, new String[]{},
                                 "path", "string", PATH_HELP,
+                                "project", "string", "Naam van een project (optioneel), zie list_projects",
                                 "runId", "string", "Id van een run (optioneel)"),
                         this::status),
                 new McpTool("execute_next",
@@ -119,16 +124,18 @@ public class HivebrainTools {
                 new McpTool("search_knowledge",
                         "Zoek in het gedeelde brein naar kennis (conventies, patronen, eerdere lessen) voor het project "
                                 + "van deze repository.",
-                        schema(mapper, new String[]{"path", "query"},
+                        schema(mapper, new String[]{"query"},
                                 "path", "string", PATH_HELP,
+                                "project", "string", PROJECT_HELP,
                                 "query", "string", "Waar je naar zoekt",
                                 "phase", "string", "Beperk tot een fase, bijvoorbeeld CODE (optioneel)"),
                         this::searchKnowledge),
                 new McpTool("add_knowledge",
                         "Leg kennis vast in het gedeelde brein, bijvoorbeeld een conventie of een les. Nieuwe kennis start "
                                 + "als kandidaat tot een teamlid hem activeert.",
-                        schema(mapper, new String[]{"path", "title", "content", "type"},
+                        schema(mapper, new String[]{"title", "content", "type"},
                                 "path", "string", PATH_HELP,
+                                "project", "string", PROJECT_HELP,
                                 "title", "string", "Korte titel (max 200 tekens)",
                                 "content", "string", "De kennis zelf (max 4000 tekens)",
                                 "type", "string", "Soort, bijvoorbeeld convention, pattern of lesson",
@@ -196,12 +203,41 @@ public class HivebrainTools {
         if (runId != null) {
             return describe(runs.getRun(uuid(runId)), true);
         }
-        var match = resolver.resolve(text(args, "path"));
-        List<Run> running = runs.listForProject(match.project().id(), RunStatus.RUNNING, 20);
-        if (running.isEmpty()) {
-            return "Project " + match.project().name() + ": geen lopende runs. Start er een met start_feature.";
+        if (optional(args, "project") != null) {
+            return projectStatus(projectFor(args));
         }
-        StringBuilder sb = new StringBuilder("Project ").append(match.project().name()).append(": ")
+        Project project;
+        try {
+            project = resolver.resolve(text(args, "path")).project();
+        } catch (IllegalArgumentException e) {
+            if (projects.list().isEmpty()) {
+                throw e;
+            }
+            StringBuilder sb = new StringBuilder("Deze repository hoort bij geen project; overzicht van alle projecten.\n\n");
+            projects.list().forEach(p -> sb.append(projectStatus(p)).append('\n'));
+            return sb.toString();
+        }
+        return projectStatus(project);
+    }
+
+    /** Project op naam (parameter project) of, zonder naam, via de repository (parameter path). */
+    private Project projectFor(JsonNode args) {
+        String name = optional(args, "project");
+        if (name == null) {
+            return resolver.resolve(text(args, "path")).project();
+        }
+        List<Project> all = projects.list();
+        return all.stream().filter(p -> p.name().equalsIgnoreCase(name)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Onbekend project: " + name + ". Bekend: "
+                        + all.stream().map(Project::name).toList()));
+    }
+
+    private String projectStatus(Project project) {
+        List<Run> running = runs.listForProject(project.id(), RunStatus.RUNNING, 20);
+        if (running.isEmpty()) {
+            return "Project " + project.name() + ": geen lopende runs. Start er een met start_feature.";
+        }
+        StringBuilder sb = new StringBuilder("Project ").append(project.name()).append(": ")
                 .append(running.size()).append(" lopende run(s)\n\n");
         running.forEach(r -> sb.append(describe(r, false)).append('\n'));
         return sb.toString();
@@ -259,8 +295,7 @@ public class HivebrainTools {
     }
 
     private String searchKnowledge(JsonNode args) {
-        var match = resolver.resolve(text(args, "path"));
-        List<SearchHit> hits = knowledge.search(match.project().id(), required(args, "query"), optional(args, "phase"),
+        List<SearchHit> hits = knowledge.search(projectFor(args).id(), required(args, "query"), optional(args, "phase"),
                 null, 5);
         if (hits.isEmpty()) {
             return "Geen kennis gevonden.";
@@ -275,9 +310,10 @@ public class HivebrainTools {
     }
 
     private String addKnowledge(JsonNode args) {
-        var match = resolver.resolve(text(args, "path"));
         boolean global = args.path("global").asBoolean(false);
-        KnowledgeItem item = knowledge.add(new NewKnowledge(global ? null : match.project().id(),
+        Project project = global && optional(args, "project") == null && optional(args, "path") == null
+                ? null : projectFor(args);
+        KnowledgeItem item = knowledge.add(new NewKnowledge(global ? null : project.id(),
                 global ? Scope.GLOBAL : Scope.PROJECT, optional(args, "phase"), required(args, "type"),
                 required(args, "title"), required(args, "content"), null));
         return "Kennis vastgelegd als " + item.status() + " (id " + item.id() + ").";

@@ -246,12 +246,12 @@ of UI kan er later weer bovenop.
 | Tool | Doel |
 |---|---|
 | `start_feature` | Run met branch aanmaken en de eerste fase starten (`execute: false` om alleen aan te maken) |
-| `status` | Waar het werk staat: met `runId` één run, met `path` alle lopende runs van het project |
+| `status` | Waar het werk staat: met `runId` één run, met `project` (naam) of `path` alle lopende runs van dat project; zonder bekend project een overzicht van alle projecten |
 | `execute_next` | Volgende fase uitvoeren in de repository waarin je werkt |
 | `approve`, `reject`, `abandon` | Besluit over de wachtende fase (reject met reden), of een vastgelopen fase loslaten |
 | `abort_run` | Een run afbreken |
 | `show_artifact` | Artefact van een run tonen (`ontwerp`, `mutation-rapport`), of een overzicht |
-| `search_knowledge`, `add_knowledge`, `set_knowledge_status` | Kennis zoeken, vastleggen en activeren of archiveren |
+| `search_knowledge`, `add_knowledge`, `set_knowledge_status` | Kennis zoeken, vastleggen en activeren of archiveren; zoeken en vastleggen kan met `project` (naam) of `path` |
 | `list_projects`, `create_project` | Projecten en hun repositories |
 
 ## Ontwerpkeuzes
