@@ -542,7 +542,7 @@ function startReplay() {
   const sl = $('rp-slider'); sl.max = replayEvents.length; 
   buildJumps();
   replayClone = null; replayAt = 0;
-  seekReplay(replayEvents.length, true);
+  seekReplay(0, true);   // terugkijken begint bij het begin van de run
 }
 function buildJumps() {
   const box = $('rp-jumps'); box.replaceChildren();
