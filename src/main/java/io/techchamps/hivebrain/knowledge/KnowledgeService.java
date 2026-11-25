@@ -42,13 +42,24 @@ public class KnowledgeService {
      * Zichtbaarheid en filters, gedeeld door de vector- en de tekstquery. Een team ziet zijn team-kennis, de
      * project-kennis van het opgegeven project en organisatiebrede kennis; gearchiveerde items nooit.
      */
-    private static final String VISIBLE_FILTER = """
-            k.status <> 'archived'
-              AND ((k.scope = 'team' AND k.team_id = :team)
+    private static final String SCOPE_FILTER = """
+            ((k.scope = 'team' AND k.team_id = :team)
                 OR (k.scope = 'project' AND k.team_id = :team AND k.project_id = CAST(:project AS uuid))
-                OR k.scope = 'organization')
-              AND (CAST(:phase AS text) IS NULL OR k.phase = CAST(:phase AS text))
+                OR k.scope = 'organization')""";
+    private static final String ATTRIBUTE_FILTER = """
+            (CAST(:phase AS text) IS NULL OR k.phase = CAST(:phase AS text))
               AND (CAST(:type AS text) IS NULL OR k.type = CAST(:type AS text))""";
+    private static final String VISIBLE_FILTER =
+            "k.status <> 'archived' AND " + SCOPE_FILTER + " AND " + ATTRIBUTE_FILTER;
+
+    /**
+     * Grenzen op de invoer. Het embedding-model leest maar een beperkt aantal tokens; kennis die daar ruim
+     * overheen gaat wordt voor het zoeken afgekapt. Korte, gerichte items zoeken beter.
+     */
+    static final int MAX_TITLE_CHARS = 200;
+    static final int MAX_CONTENT_CHARS = 4000;
+    static final int MAX_LABEL_CHARS = 60;
+    static final Set<String> STATUSES = Set.of("candidate", "active", "archived");
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]+");
     /** Veelvoorkomende Nederlandse en Engelse functiewoorden die niets zeggen over het onderwerp. */
     private static final Set<String> STOPWORDS = Set.of(
@@ -73,6 +84,12 @@ public class KnowledgeService {
 
     @Transactional
     public KnowledgeItem add(NewKnowledge knowledge) {
+        requireLength("Titel", knowledge.title(), MAX_TITLE_CHARS);
+        requireLength("Inhoud", knowledge.content(), MAX_CONTENT_CHARS);
+        requireLength("Type", knowledge.type(), MAX_LABEL_CHARS);
+        if (knowledge.phase() != null) {
+            requireLength("Fase", knowledge.phase(), MAX_LABEL_CHARS);
+        }
         teams.get(knowledge.teamId());
         if (knowledge.scope() == Scope.PROJECT && knowledge.projectId() == null) {
             throw new IllegalArgumentException("Kennis met bereik PROJECT heeft een projectId nodig");
@@ -106,6 +123,65 @@ public class KnowledgeService {
                 .query(itemMapper())
                 .optional()
                 .orElseThrow(() -> new NotFoundException("Kennisitem", id));
+    }
+
+    /**
+     * Overzicht van kennis die een team mag zien, nieuwste eerst. Zonder status worden gearchiveerde items
+     * weggelaten; met status=archived zie je juist die.
+     */
+    public List<KnowledgeItem> list(UUID teamId, UUID projectId, String status, String phase, String type, int limit) {
+        String normalized = status == null || status.isBlank() ? null : requireStatus(status);
+        int max = Math.max(1, Math.min(limit, 200));
+        return jdbc.sql("SELECT " + COLUMNS + " FROM knowledge_items k WHERE " + SCOPE_FILTER
+                        + " AND " + ATTRIBUTE_FILTER
+                        + " AND ((CAST(:status AS text) IS NULL AND k.status <> 'archived')"
+                        + " OR k.status = CAST(:status AS text))"
+                        + " ORDER BY k.created_at DESC, k.id LIMIT :limit")
+                .param("team", teamId)
+                .param("project", projectId)
+                .param("phase", phase)
+                .param("type", type)
+                .param("status", normalized)
+                .param("limit", max)
+                .query(itemMapper())
+                .list();
+    }
+
+    /** Zet de status van een item: candidate, active of archived. Gearchiveerde kennis wordt niet meer gevonden. */
+    @Transactional
+    public KnowledgeItem setStatus(UUID id, String status) {
+        String normalized = requireStatus(status);
+        get(id);
+        return jdbc.sql("UPDATE knowledge_items SET status = :status, updated_at = now() WHERE id = :id RETURNING " + COLUMNS)
+                .param("status", normalized)
+                .param("id", id)
+                .query(itemMapper())
+                .single();
+    }
+
+    @Transactional
+    public void delete(UUID id) {
+        int deleted = jdbc.sql("DELETE FROM knowledge_items WHERE id = :id").param("id", id).update();
+        if (deleted == 0) {
+            throw new NotFoundException("Kennisitem", id);
+        }
+    }
+
+    private static String requireStatus(String status) {
+        String normalized = status.trim().toLowerCase(Locale.ROOT);
+        if (!STATUSES.contains(normalized)) {
+            throw new IllegalArgumentException("Onbekende status '" + status + "'; kies uit candidate, active, archived");
+        }
+        return normalized;
+    }
+
+    private static void requireLength(String label, String value, int max) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(label + " mag niet leeg zijn");
+        }
+        if (value.length() > max) {
+            throw new IllegalArgumentException(label + " is te lang: maximaal " + max + " tekens (nu " + value.length() + ")");
+        }
     }
 
     /**

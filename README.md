@@ -10,10 +10,11 @@ Gate van fase 1: een run wordt volledig gelogd en kennis is terug te vinden. Bei
 | Onderdeel | Inhoud |
 |---|---|
 | Teams en projecten | Teams, projecten met een of meer gekoppelde repositories en standaarddrempels (mutation score 80, line coverage 80, 3 pogingen) |
-| Run-log | Runs, stappen (per fase en poging, met gate-uitkomst en goedkeuring) en een append-only eventlog met tokens en kosten |
-| Kennisbank | Kennisitems met bereik (project, team, organisatie), semantisch vectorzoeken en tekstzoeken gecombineerd (reciprocal rank fusion), gewogen met zekerheid, terugkoppeling per gebruik |
+| Run-log | Runs, stappen (per fase en poging, met gate-uitkomst en goedkeuring), een append-only eventlog met tokens en kosten, en artefacten (ontwerp, diff, testrapport) met versies |
+| Kennisbank | Kennisitems met bereik (project, team, organisatie), semantisch vectorzoeken en tekstzoeken gecombineerd (reciprocal rank fusion), gewogen met zekerheid, terugkoppeling per gebruik, levenscyclus (candidate, active, archived) |
 
-Nog niet in fase 1: taakqueue en claims, orchestrator-state-machine, agents, authenticatie en Row-Level Security.
+Bewust niet in fase 1: taakqueue en claims, orchestrator-state-machine, agents (fase 2 en verder), en gebruikers,
+authenticatie en Row-Level Security (fase 5). Tot die tijd is de API open en voor vertrouwde omgevingen bedoeld.
 
 ## Starten
 
@@ -25,20 +26,27 @@ mvn spring-boot:run           # API op http://localhost:8080
 mvn test                      # unit- en integratietests (Testcontainers, Docker nodig)
 ```
 
+De API-beschrijving staat op http://localhost:8080/swagger-ui.html (OpenAPI op `/v3/api-docs`).
+CI draait `mvn verify` bij elke push (`.github/workflows/ci.yml`).
+
 ## API (fase 1)
 
 | Methode | Pad | Doel |
 |---|---|---|
 | POST, GET | `/api/teams`, `/api/teams/{id}` | Teams |
 | POST, GET | `/api/teams/{teamId}/projects`, `/api/projects/{id}` | Projecten |
-| POST | `/api/projects/{projectId}/runs` | Run starten |
+| POST, GET | `/api/projects/{projectId}/runs` | Run starten; runs van een project (nieuwste eerst, `status`, `limit`) |
 | GET | `/api/runs/{runId}` | Run met stappen, events en totalen |
 | POST | `/api/runs/{runId}/steps` | Stap starten (fase en agent; poging telt automatisch op) |
 | PATCH | `/api/steps/{stepId}` | Status, gate-uitkomst en goedkeuring bijwerken |
 | POST | `/api/runs/{runId}/events` | Event loggen (type, payload, tokens, kosten) |
 | POST | `/api/runs/{runId}/finish` | Run afsluiten |
-| POST | `/api/knowledge` | Kennis toevoegen |
+| POST, GET | `/api/runs/{runId}/artifacts` | Artefact bewaren (nieuwe versie per naam); overzicht zonder inhoud |
+| GET | `/api/artifacts/{id}` | Artefact met inhoud |
+| POST, GET | `/api/knowledge` | Kennis toevoegen; kennis van een team of project opsommen |
 | GET | `/api/knowledge/search?teamId=&projectId=&q=&phase=&type=&limit=` | Hybride zoeken |
+| GET, DELETE | `/api/knowledge/{id}` | Kennisitem opvragen of verwijderen |
+| PATCH | `/api/knowledge/{id}/status` | Status zetten: candidate, active of archived |
 | POST | `/api/knowledge/{id}/usage` | Terugkoppeling: hielp dit item? |
 
 ## Ontwerpkeuzes
@@ -61,7 +69,7 @@ mvn test                      # unit- en integratietests (Testcontainers, Docker
 
 ## Bekende beperkingen
 
-- Het embedding-model heeft een maximale invoerlengte; wat daarbuiten valt telt niet mee. Kennisitems horen kort en
-  gericht te zijn, in de orde van een alinea.
+- Het embedding-model heeft een maximale invoerlengte. Kennis is daarom beperkt tot 4000 tekens (titel 200); langere
+  invoer wordt geweigerd. Artefacten zijn niet geembed en mogen tot 1 miljoen tekens zijn.
 - Bij zeer grote tabellen kan `hnsw.max_scan_tuples` (nu 20.000) bij erg selectieve filters nog te weinig opleveren.
 - Docker Engine 29 weigert de oude API-versie van Testcontainers 1.x; de pom zet daarom `api.version=1.44` voor de tests.

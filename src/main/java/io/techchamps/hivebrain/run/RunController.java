@@ -1,6 +1,8 @@
 package io.techchamps.hivebrain.run;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.techchamps.hivebrain.run.RunModels.Artifact;
+import io.techchamps.hivebrain.run.RunModels.ArtifactSummary;
 import io.techchamps.hivebrain.run.RunModels.Event;
 import io.techchamps.hivebrain.run.RunModels.Run;
 import io.techchamps.hivebrain.run.RunModels.RunDetail;
@@ -18,10 +20,12 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -49,16 +53,52 @@ public class RunController {
     public record FinishRunRequest(@NotNull RunStatus status) {
     }
 
-    private final RunService runs;
+    public record AddArtifactRequest(
+            UUID stepId,
+            String phase,
+            @NotBlank String type,
+            @NotBlank String name,
+            String contentType,
+            @NotBlank String content) {
+    }
 
-    public RunController(RunService runs) {
+    private final RunService runs;
+    private final ArtifactService artifacts;
+
+    public RunController(RunService runs, ArtifactService artifacts) {
         this.runs = runs;
+        this.artifacts = artifacts;
     }
 
     @PostMapping("/projects/{projectId}/runs")
     @ResponseStatus(HttpStatus.CREATED)
     public Run start(@PathVariable UUID projectId, @Valid @RequestBody StartRunRequest request) {
         return runs.start(projectId, request.title().trim(), request.description());
+    }
+
+    @GetMapping("/projects/{projectId}/runs")
+    public List<Run> list(
+            @PathVariable UUID projectId,
+            @RequestParam(required = false) RunStatus status,
+            @RequestParam(defaultValue = "20") int limit) {
+        return runs.listForProject(projectId, status, limit);
+    }
+
+    @PostMapping("/runs/{runId}/artifacts")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Artifact addArtifact(@PathVariable UUID runId, @Valid @RequestBody AddArtifactRequest request) {
+        return artifacts.add(runId, request.stepId(), request.phase(), request.type(), request.name(),
+                request.contentType(), request.content());
+    }
+
+    @GetMapping("/runs/{runId}/artifacts")
+    public List<ArtifactSummary> listArtifacts(@PathVariable UUID runId, @RequestParam(required = false) String name) {
+        return artifacts.list(runId, name);
+    }
+
+    @GetMapping("/artifacts/{artifactId}")
+    public Artifact getArtifact(@PathVariable UUID artifactId) {
+        return artifacts.get(artifactId);
     }
 
     @GetMapping("/runs/{runId}")

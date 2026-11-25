@@ -69,6 +69,34 @@ public final class RunModels {
     public record Totals(int events, long inputTokens, long outputTokens, BigDecimal costUsd) {
     }
 
+    /** Een artefact met inhoud. Elke wijziging onder dezelfde naam in een run krijgt een nieuw versienummer. */
+    public record Artifact(
+            UUID id,
+            UUID runId,
+            UUID stepId,
+            String phase,
+            String type,
+            String name,
+            int version,
+            String contentType,
+            String content,
+            Instant createdAt) {
+    }
+
+    /** Een artefact zonder inhoud, voor overzichten. */
+    public record ArtifactSummary(
+            UUID id,
+            UUID runId,
+            UUID stepId,
+            String phase,
+            String type,
+            String name,
+            int version,
+            String contentType,
+            long sizeBytes,
+            Instant createdAt) {
+    }
+
     public record RunDetail(Run run, List<Step> steps, List<Event> events, Totals totals) {
     }
 }

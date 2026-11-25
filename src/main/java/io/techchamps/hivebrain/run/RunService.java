@@ -67,6 +67,20 @@ public class RunService {
                 .orElseThrow(() -> new NotFoundException("Run", runId));
     }
 
+    /** De runs van een project, nieuwste eerst, optioneel gefilterd op status. */
+    public List<Run> listForProject(UUID projectId, RunStatus status, int limit) {
+        projects.get(projectId);
+        int max = Math.max(1, Math.min(limit, 100));
+        return jdbc.sql("SELECT " + RUN_COLUMNS + " FROM workflow_runs WHERE project_id = :project "
+                        + "AND (CAST(:status AS text) IS NULL OR status = CAST(:status AS text)) "
+                        + "ORDER BY started_at DESC, id LIMIT :limit")
+                .param("project", projectId)
+                .param("status", status == null ? null : status.name())
+                .param("limit", max)
+                .query(runMapper())
+                .list();
+    }
+
     public RunDetail detail(UUID runId) {
         Run run = getRun(runId);
         List<Step> steps = jdbc.sql("SELECT " + STEP_COLUMNS + " FROM workflow_steps WHERE run_id = :run ORDER BY started_at, attempt")

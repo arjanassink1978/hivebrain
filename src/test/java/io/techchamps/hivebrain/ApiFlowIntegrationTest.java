@@ -12,6 +12,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.UUID;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -69,6 +70,52 @@ class ApiFlowIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].item.title").value("Foutafhandeling"));
+    }
+
+    @Test
+    void artifactsRunListingAndKnowledgeManagementWorkThroughTheApi() throws Exception {
+        String teamId = create("/api/teams", "{\"name\":\"team-" + UUID.randomUUID() + "\"}");
+        String projectId = create("/api/teams/" + teamId + "/projects", "{\"name\":\"shop\"}");
+        String runId = create("/api/projects/" + projectId + "/runs", "{\"title\":\"Run\"}");
+
+        String artifactId = create("/api/runs/" + runId + "/artifacts",
+                "{\"phase\":\"DESIGN\",\"type\":\"design\",\"name\":\"ontwerp\",\"content\":\"# Ontwerp\"}");
+        mvc.perform(get("/api/artifacts/" + artifactId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").value("# Ontwerp"))
+                .andExpect(jsonPath("$.version").value(1));
+        mvc.perform(get("/api/runs/" + runId + "/artifacts"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].content").doesNotExist())
+                .andExpect(jsonPath("$[0].sizeBytes").value(9));
+        mvc.perform(get("/api/projects/" + projectId + "/runs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(runId));
+
+        String knowledgeId = create("/api/knowledge", "{\"teamId\":\"" + teamId + "\",\"scope\":\"TEAM\","
+                + "\"type\":\"convention\",\"title\":\"Titel\",\"content\":\"Inhoud van de regel\"}");
+        mvc.perform(patch("/api/knowledge/" + knowledgeId + "/status").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"active\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("active"));
+        mvc.perform(get("/api/knowledge").param("teamId", teamId).param("status", "active"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+        mvc.perform(patch("/api/knowledge/" + knowledgeId + "/status").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"onzin\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(delete("/api/knowledge/" + knowledgeId)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/knowledge/" + knowledgeId)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void publishesTheOpenApiDescription() throws Exception {
+        mvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/runs/{runId}/artifacts']").exists())
+                .andExpect(jsonPath("$.paths['/api/knowledge/search']").exists());
     }
 
     @Test
