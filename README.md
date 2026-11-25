@@ -21,10 +21,12 @@ De eerste start downloadt een embedding-model (circa 135 MB). Werk je met een ge
 de omgevingsvariabelen uit het kopje "Starten" en sla `docker compose` over.
 
 **Vanuit deze repository hoef je niets te starten:** open Claude Code (of VS Code met Copilot) in de hivebrain-map.
-`bin/hivebrain-start` start dan zelf Postgres en de orchestrator als ze nog niet draaien (Claude Code via een
-SessionStart-hook in `.claude/settings.json`, VS Code via een taak bij het openen van de map) en `.mcp.json` /
-`.vscode/mcp.json` koppelen de MCP-server. De eerste keer bouwt het script de jar, dat duurt even. Is de koppeling
-nog niet verbonden als je begint, typ dan `/mcp` en kies Reconnect. Logs staan in `~/.hivebrain/hivebrain.log`.
+Claude Code verbindt via `.mcp.json` met `bin/hivebrain-mcp`. Dat script start Postgres en de orchestrator als ze nog
+niet draaien (`bin/hivebrain-start`) en geeft het MCP-verkeer door aan de service, dus de verbinding is pas klaar als
+Hivebrain draait. Daarna gebruik je `/orchestrator` (zie `.claude/commands/orchestrator.md`). VS Code met Copilot
+start Hivebrain via een taak bij het openen van de map en koppelt via `.vscode/mcp.json`. De eerste keer bouwt het
+script de jar, dat duurt even (`MCP_TIMEOUT` in `.claude/settings.json` staat daarop ingesteld). Vereist: Docker, Java,
+Maven en Python 3. Logs staan in `~/.hivebrain/hivebrain.log`.
 Model en budget zet je met `HIVEBRAIN_WORKFLOW_MODEL=haiku HIVEBRAIN_WORKFLOW_MAX_BUDGET_USD=0.5` in je omgeving.
 
 **2. Je AI-client koppelen (eenmalig)**

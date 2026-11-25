@@ -17,6 +17,25 @@ if healthy; then exit 0; fi
 mkdir -p "$LOG_DIR"
 cd "$ROOT"
 
+# Meerdere aanroepen tegelijk (SessionStart-hook en MCP-ingang) mogen niet allebei bouwen en starten:
+# de eerste neemt het slot, de rest wacht tot Hivebrain gezond is.
+LOCK="$LOG_DIR/start.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    for _ in $(seq 1 300); do
+      if healthy; then exit 0; fi
+      kill -0 "$holder" 2>/dev/null || break
+      sleep 1
+    done
+    healthy && exit 0
+  fi
+  rm -rf "$LOCK"   # verlopen slot van een gestopte aanroep
+  mkdir "$LOCK" 2>/dev/null || { for _ in $(seq 1 300); do healthy && exit 0; sleep 1; done; exit 1; }
+fi
+echo $$ >"$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+
 docker compose up -d --wait >>"$LOG" 2>&1
 
 # Bouw de jar als hij ontbreekt of de broncode nieuwer is.

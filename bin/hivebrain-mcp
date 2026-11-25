@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# MCP stdio-ingang voor Claude Code: start Hivebrain als hij nog niet draait en geeft het MCP-verkeer door aan
+# http://127.0.0.1:8080/mcp. Claude beschouwt de server pas als verbonden als dit script antwoordt, dus de
+# verbinding mislukt niet meer doordat Hivebrain nog opstart.
+# Let op: stdout is het MCP-kanaal. Alles wat hier naar stdout gaat, breekt het protocol; meldingen gaan naar stderr.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+"$DIR/hivebrain-start" >&2
+exec python3 "$DIR/hivebrain-mcp-bridge.py" "${HIVEBRAIN_MCP_URL:-http://127.0.0.1:8080/mcp}"
