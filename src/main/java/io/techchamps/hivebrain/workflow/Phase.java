@@ -34,7 +34,7 @@ public enum Phase {
         return skill;
     }
 
-    /** De standaardpijplijn, in volgorde. Fasen die niet standaard meedoen (frontend e2e) staan er niet in. */
+    /** De standaardpipeline, in volgorde. Fasen die niet standaard meedoen (frontend e2e) staan er niet in. */
     public static List<Phase> pipeline() {
         return java.util.Arrays.stream(values()).filter(p -> p.inPipeline).toList();
     }

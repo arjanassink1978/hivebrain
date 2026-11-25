@@ -27,7 +27,7 @@ public class McpController {
     static final List<String> SUPPORTED_VERSIONS = List.of("2025-06-18", "2025-03-26", "2024-11-05");
 
     private static final String INSTRUCTIONS = """
-            Hivebrain orkestreert een pijplijn van agents (ontwerp, code, unit tests, component tests, API-flow tests, \
+            Hivebrain orkestreert een pipeline van agents (ontwerp, code, unit tests, component tests, API-flow tests, \
             mutation testing) voor een feature in de repository waarin de gebruiker werkt. Geef bij tools met een path \
             altijd de absolute map van de huidige werkmap mee. Een fase draait op de achtergrond: roep daarna status \
             aan om de uitkomst te zien. Na elke fase beslist de gebruiker: toon het resultaat (show_artifact, status) \

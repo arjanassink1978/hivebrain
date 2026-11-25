@@ -6,7 +6,7 @@ Het functioneel ontwerp staat in Claude Docs (Functioneel ontwerp: Agent Orchest
 ## Snelstart
 
 **Nodig:** Java 21+, Maven, Docker, git, en de [Claude Code](https://claude.com/claude-code) CLI waarin je bent ingelogd
-(`claude` werkt in je terminal). De agents draaien via jouw Claude-account en kosten dus tokens. De pijplijn is nu
+(`claude` werkt in je terminal). De agents draaien via jouw Claude-account en kosten dus tokens. De pipeline is nu
 gericht op Maven/Java-repositories.
 
 **1. Hivebrain starten (eenmalig per sessie, in een eigen terminal laten staan)**
@@ -133,7 +133,7 @@ De server weigert verzoeken met een Origin van een andere host (DNS-rebinding) e
 `127.0.0.1`. Let op: dit zijn twee modellen die tokens kosten, het model in je chat en de agents die de orchestrator
 aanstuurt.
 
-## Status: fase 2 (agents en pijplijn)
+## Status: fase 2 (agents en pipeline)
 
 Gate van fase 2: een feature gaat door alle fasen op een voorbeeldproject en de mutation score haalt de drempel binnen
 het maximum aantal iteraties (`PipelineEndToEndTest`, met een nep-agent; Maven, JaCoCo, PIT en git zijn echt).
@@ -148,7 +148,7 @@ Fasen en agents (skills staan als markdown in `src/main/resources/skills`):
 | COMPONENT | component-test-agent | component-tests | tests slagen |
 | API_FLOW | api-flow-test-agent | restassured-flow-tests | tests slagen |
 | MUTATION | mutation-agent | mutation-gap-analysis | mutation score ≥ drempel (PIT), met feedbacklus |
-| FRONTEND_E2E | frontend-e2e-agent | playwright-e2e | nog niet in de standaardpijplijn |
+| FRONTEND_E2E | frontend-e2e-agent | playwright-e2e | nog niet in de standaardpipeline |
 
 Hoe een run loopt:
 

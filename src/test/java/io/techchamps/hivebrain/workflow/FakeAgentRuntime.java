@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Nep-agent die per skill vaste bestanden schrijft in de werkmap, zodat de hele pijplijn zonder echt taalmodel (en
+ * Nep-agent die per skill vaste bestanden schrijft in de werkmap, zodat de hele pipeline zonder echt taalmodel (en
  * zonder kosten) kan draaien. De unit-test-agent schrijft bewust tests zonder grenswaarden; pas de mutation-agent
  * voegt die toe.
  */
