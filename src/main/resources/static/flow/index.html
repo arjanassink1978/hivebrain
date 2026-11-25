@@ -73,6 +73,7 @@
   .bubble.open .body { max-height: 420px; overflow: auto; }
   .bubble .via { color: var(--cyan); font-size: 11px; margin-top: 4px; }
   #replaybar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--violet); border-radius: 8px; background: #181430; font-size: 12px; }
+  #replaybar[hidden] { display: none; }
   #replaybar input[type=range] { flex: 1; min-width: 160px; accent-color: var(--violet); }
   #replaybar button, #replaybar select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; }
   #replaybar .jumps { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -583,7 +584,7 @@ function seekReplay(i, rebuild) {
   }
   for (let k = from; k < i; k++) {
     const e = replayEvents[k];
-    applyEvent(replayClone, { ...e, replay: true }, true);
+    try { applyEvent(replayClone, { ...e, replay: true }, true); } catch (err) { console.error('terugkijken: gebeurtenis overgeslagen', e.type, err); }
     if (forward && e.type === 'agent.action' && e.payload && FILE_TOOLS.has(e.payload.tool)) {   // bij afspelen laten we bestanden oplichten
       const path = e.payload.input && (e.payload.input.file_path || e.payload.input.notebook_path);
       if (path) { const n = ensureFile(e.payload.phase, path, e.payload.tool, true); if (n) particle('phase:' + e.payload.phase, n.id, TOOL_COLOR[e.payload.tool] || '#8b93ad', 500); }
@@ -623,7 +624,7 @@ function stopReplay(nextSelected) {
 }
 $('replay-btn').onclick = startReplay;
 $('rp-live').onclick = () => stopReplay();
-$('rp-play').onclick = () => replayTimer ? pauseReplay() : playReplay();
+$('rp-play').onclick = () => { if (replayAt == null) return; replayTimer ? pauseReplay() : playReplay(); };
 $('rp-slider').oninput = e => { pauseReplay(); seekReplay(Number(e.target.value), true); };
 
 /* ================= openen in de IDE ================= */
