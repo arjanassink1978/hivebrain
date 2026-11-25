@@ -23,7 +23,7 @@ de omgevingsvariabelen uit het kopje "Starten" en sla `docker compose` over.
 **Vanuit deze repository hoef je niets te starten:** open Claude Code (of VS Code met Copilot) in de hivebrain-map.
 Claude Code verbindt via `.mcp.json` met `bin/hivebrain-mcp`. Dat script start Postgres en de orchestrator als ze nog
 niet draaien (`bin/hivebrain-start`) en geeft het MCP-verkeer door aan de service, dus de verbinding is pas klaar als
-Hivebrain draait. Daarna gebruik je `/orchestrator` (zie `.claude/commands/orchestrator.md`). VS Code met Copilot
+Hivebrain draait. Daarna gebruik je `/hivebrain` (zie `.claude/commands/hivebrain.md`). VS Code met Copilot
 start Hivebrain via een taak bij het openen van de map en koppelt via `.vscode/mcp.json`. De eerste keer bouwt het
 script de jar, dat duurt even (`MCP_TIMEOUT` in `.claude/settings.json` staat daarop ingesteld). Vereist: Docker, Java,
 Maven en Python 3. Logs staan in `~/.hivebrain/hivebrain.log`.
