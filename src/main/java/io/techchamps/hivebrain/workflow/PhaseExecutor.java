@@ -60,12 +60,14 @@ public class PhaseExecutor {
     private final ObjectMapper mapper;
     private final FlowBus flow;
     private final ModelRouter router;
+    private final KnowledgeLearning learning;
     private final ExecutorService background = Executors.newVirtualThreadPerTaskExecutor();
 
     public PhaseExecutor(RunService runs, ArtifactService artifacts, ProjectService projects,
                          LocalRepositories localRepositories, KnowledgeService knowledge, AgentRuntime agent,
                          SkillLoader skills, MavenRunner maven, WorkflowEngine engine,
-                         WorkflowProperties properties, ObjectMapper mapper, FlowBus flow, ModelRouter router) {
+                         WorkflowProperties properties, ObjectMapper mapper, FlowBus flow, ModelRouter router,
+                         KnowledgeLearning learning) {
         this.runs = runs;
         this.artifacts = artifacts;
         this.projects = projects;
@@ -79,6 +81,7 @@ public class PhaseExecutor {
         this.mapper = mapper;
         this.flow = flow;
         this.router = router;
+        this.learning = learning;
     }
 
     /** Alles wat een uitvoering nodig heeft, vastgelegd op het moment dat de stap is geclaimd. */
@@ -193,14 +196,17 @@ public class PhaseExecutor {
                 reportResult(phase, job, job.dir(), base);
             }
             outcome.details().put("passed", outcome.passed()).put("summary", outcome.summary());
-            runs.updateStep(job.step().id(),
+            Step done = runs.updateStep(job.step().id(),
                     outcome.passed() ? StepStatus.WAITING_FOR_APPROVAL : StepStatus.FAILED,
                     outcome.details(), null, commits.isEmpty() ? null : commits);
+            if (!outcome.passed()) {
+                learning.afterStep(done, StepStatus.FAILED);
+            }
         } catch (RuntimeException e) {
             log.warn("Fase {} van run {} mislukte", phase, job.run().id(), e);
             ObjectNode details = mapper.createObjectNode().put("passed", false)
                     .put("summary", "Uitvoering mislukte: " + e.getMessage());
-            runs.updateStep(job.step().id(), StepStatus.FAILED, details, null, null);
+            learning.afterStep(runs.updateStep(job.step().id(), StepStatus.FAILED, details, null, null), StepStatus.FAILED);
         }
     }
 
@@ -272,8 +278,12 @@ public class PhaseExecutor {
                 commits.put(lane.job.repository(), main.head());
             }
             outcome.details().put("passed", outcome.passed()).put("summary", outcome.summary()).put("parallel", true);
-            runs.updateStep(lane.job.step().id(), outcome.passed() ? StepStatus.WAITING_FOR_APPROVAL : StepStatus.FAILED,
+            Step laneDone = runs.updateStep(lane.job.step().id(),
+                    outcome.passed() ? StepStatus.WAITING_FOR_APPROVAL : StepStatus.FAILED,
                     outcome.details(), null, commits.isEmpty() ? null : commits);
+            if (!outcome.passed()) {
+                learning.afterStep(laneDone, StepStatus.FAILED);
+            }
         }
     }
 
@@ -475,7 +485,7 @@ public class PhaseExecutor {
 
     private AgentResult callAgent(Phase phase, Job job, String task, String feedback, int iteration) {
         ModelRouter.Choice choice = router.choose(phase.name(), job.step().attempt(), iteration);
-        List<SearchHit> hits = knowledge.search(job.project().id(), job.run().title() + " " + phase, phase.name(), null, KNOWLEDGE_LIMIT);
+        List<SearchHit> hits = knowledge.search(job.project().id(), job.run().title() + " " + phase, phase.name(), null, KNOWLEDGE_LIMIT, true);
         String prompt = PromptBuilder.build(task, feedback, hits);
         AgentListener live = (type, data) -> {
             data.put("phase", phase.name()).put("agent", phase.agent());
@@ -489,6 +499,7 @@ public class PhaseExecutor {
                 .put("phase", phase.name()).put("agent", phase.agent()).put("attempt", job.step().attempt())
                 .put("iteration", iteration).put("task", cap(task)).put("feedback", feedback == null ? null : cap(feedback))
                 .put("knowledgeItems", hits.size()).put("prompt", cap(prompt))
+                .<ObjectNode>set("knowledge", knowledgeUsed(hits))
                 .set("inputs", handoff(job, phase)), 0, 0, BigDecimal.ZERO);
         live.onEvent("agent.started", mapper.createObjectNode().put("requestedModel", choice.model())
                 .put("modelTier", choice.tier()).put("modelReason", choice.reason()).put("workDir", job.home().toString()));
@@ -513,6 +524,13 @@ public class PhaseExecutor {
 
     private static final java.util.regex.Pattern TEST_METHOD = java.util.regex.Pattern.compile(
             "@(?:Test|ParameterizedTest|RepeatedTest)\\b[^\\n]*\\n(?:\\s*@[^\\n]*\\n)*\\s*(?:public |protected |private )?(?:static )?void\\s+(\\w+)");
+
+    /** Welke kennis de agent meekreeg: id en titel, zodat de uitkomst later aan die kennis terug te koppelen is. */
+    private com.fasterxml.jackson.databind.node.ArrayNode knowledgeUsed(List<SearchHit> hits) {
+        var list = mapper.createArrayNode();
+        hits.forEach(h -> list.add(mapper.createObjectNode().put("id", h.item().id().toString()).put("title", h.item().title())));
+        return list;
+    }
 
     /** Wat eerdere fasen (en hun agents) aan deze agent doorgeven, via het ontwerp en de branch. */
     private com.fasterxml.jackson.databind.node.ArrayNode handoff(Job job, Phase phase) {

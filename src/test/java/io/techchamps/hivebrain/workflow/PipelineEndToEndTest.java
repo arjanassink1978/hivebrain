@@ -4,6 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.techchamps.hivebrain.DatabaseReset;
 import io.techchamps.hivebrain.TestcontainersConfig;
 import io.techchamps.hivebrain.git.GitRepo;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.KnowledgeItem;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.NewKnowledge;
+import io.techchamps.hivebrain.knowledge.KnowledgeModels.Scope;
+import io.techchamps.hivebrain.knowledge.KnowledgeService;
 import io.techchamps.hivebrain.project.Project;
 import io.techchamps.hivebrain.project.ProjectService;
 import io.techchamps.hivebrain.run.RunModels.Run;
@@ -66,6 +70,7 @@ class PipelineEndToEndTest {
     @Autowired PhaseExecutor executor;
     @Autowired WorkflowService workflow;
     @Autowired FakeAgentRuntime agent;
+    @Autowired KnowledgeService knowledge;
 
     Project project;
 
@@ -163,6 +168,86 @@ class PipelineEndToEndTest {
         Step abandoned = workflow.abandon(running.id(), "laptop dichtgeklapt");
         assertThat(abandoned.status()).isEqualTo(StepStatus.FAILED);
         assertThat(workflow.next(run.id())).extracting(NextAction::type, NextAction::attempt).containsExactly(Type.RETRY, 2);
+    }
+
+    @Test
+    void knowledgeIsGivenToTheAgentAndItsConfidenceFollowsTheOutcome() {
+        KnowledgeItem tip = activeTip("Verzendkosten regels", "Gratis verzending vanaf 50 euro, daaronder 4,95 verzendkosten");
+        KnowledgeItem candidate = knowledge.add(new NewKnowledge(project.id(), Scope.PROJECT, null, "convention",
+                "Verzendkosten kandidaat", "Nog niet goedgekeurde verzendkosten tip", null));
+        Run run = runs.start(project.id(), "Verzendkosten", null);
+
+        Step design = executor.startAndWait(run.id(), null);
+
+        String prompt = agent.calls.getFirst().prompt();
+        assertThat(prompt).contains("Kennis uit het brein").contains("Verzendkosten regels")
+                .doesNotContain("Verzendkosten kandidaat");
+        assertThat(knowledge.get(tip.id()).usageCount()).isZero();
+
+        workflow.approve(design.id(), null);
+
+        KnowledgeItem approved = knowledge.get(tip.id());
+        assertThat(approved.usageCount()).isEqualTo(1);
+        assertThat(approved.successCount()).isEqualTo(1);
+        assertThat(approved.confidence()).isGreaterThan(0.3f);
+        assertThat(knowledge.get(candidate.id()).usageCount()).isZero();
+        assertThat(runs.detail(run.id()).events()).extracting(e -> e.type()).contains("knowledge.feedback");
+
+        // Keurt het teamlid af, dan hielp het niet: het gebruik telt, het succes niet.
+        Step code = executor.startAndWait(run.id(), null);
+        workflow.reject(code.id(), "Gebruik BigDecimal voor bedragen");
+
+        KnowledgeItem rejected = knowledge.get(tip.id());
+        assertThat(rejected.usageCount()).isEqualTo(2);
+        assertThat(rejected.successCount()).isEqualTo(1);
+        assertThat(rejected.confidence()).isLessThan(approved.confidence());
+        assertThat(knowledge.list(project.id(), null, null, "lesson", 10)).isEmpty();   // zonder verzoek geen les
+    }
+
+    @Test
+    void aFailedGateCountsAsNotHelpfulToo() {
+        KnowledgeItem tip = activeTip("Verzendkosten regels", "Gratis verzending vanaf 50 euro, daaronder 4,95 verzendkosten");
+        Run run = runs.start(project.id(), "Verzendkosten", null);
+        approveThrough(run, Phase.CODE);
+        assertThat(knowledge.get(tip.id()).successCount()).isEqualTo(2);
+
+        agent.failNextUnitTests = true;
+        Step failed = executor.startAndWait(run.id(), null);
+
+        assertThat(failed.status()).isEqualTo(StepStatus.FAILED);
+        KnowledgeItem after = knowledge.get(tip.id());
+        assertThat(after.usageCount()).isEqualTo(3);
+        assertThat(after.successCount()).isEqualTo(2);
+    }
+
+    @Test
+    void aRejectionIsOnlySavedAsALessonWhenTheTeamMemberAsksForIt() {
+        Run run = runs.start(project.id(), "Verzendkosten", null);
+        Step design = executor.startAndWait(run.id(), null);
+
+        workflow.reject(design.id(), "Beschrijf ook wat er bij exact 50 euro gebeurt", true);
+
+        List<KnowledgeItem> lessons = knowledge.list(project.id(), null, null, "lesson", 10);
+        assertThat(lessons).hasSize(1);
+        KnowledgeItem lesson = lessons.getFirst();
+        assertThat(lesson.status()).isEqualTo("active");
+        assertThat(lesson.scope()).isEqualTo(Scope.PROJECT);
+        assertThat(lesson.phase()).isEqualTo("DESIGN");
+        assertThat(lesson.title()).startsWith("Afkeuring in DESIGN:");
+        assertThat(lesson.content()).contains("bij exact 50 euro").contains("Verzendkosten");
+        assertThat(lesson.sourceRunId()).isEqualTo(run.id());
+        assertThat(runs.detail(run.id()).events()).extracting(e -> e.type()).contains("knowledge.learned");
+
+        // De volgende poging van een fase krijgt de les mee, ook van een andere run in dit project.
+        Run next = runs.start(project.id(), "Verzendkosten per land", null);
+        agent.calls.clear();
+        executor.startAndWait(next.id(), null);
+        assertThat(agent.calls.getFirst().prompt()).contains("Afkeuring in DESIGN");
+    }
+
+    private KnowledgeItem activeTip(String title, String content) {
+        KnowledgeItem item = knowledge.add(new NewKnowledge(project.id(), Scope.PROJECT, null, "convention", title, content, null));
+        return knowledge.setStatus(item.id(), "active");
     }
 
     private void approveThrough(Run run, Phase last) {

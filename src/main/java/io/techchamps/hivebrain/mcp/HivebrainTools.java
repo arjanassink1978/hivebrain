@@ -112,10 +112,13 @@ public class HivebrainTools {
                         a -> decide(a, Decision.APPROVE)),
                 new McpTool("reject",
                         "Keur de fase af die op goedkeuring wacht. De opmerking gaat als feedback mee naar de volgende "
-                                + "poging; geef dus aan wat er beter moet.",
+                                + "poging; geef dus aan wat er beter moet. Vraag de gebruiker eerst of die opmerking ook als les "
+                                + "voor dit project bewaard moet worden, en zet dan saveAsLesson op true. Bewaar nooit een les "
+                                + "zonder dat de gebruiker dat wil.",
                         schema(mapper, new String[]{"runId", "comment"},
                                 "runId", "string", "Id van de run",
-                                "comment", "string", "Wat er beter moet"),
+                                "comment", "string", "Wat er beter moet",
+                                "saveAsLesson", "boolean", "Bewaar de opmerking ook als les voor dit project (standaard false)"),
                         a -> decide(a, Decision.REJECT)),
                 new McpTool("abandon",
                         "Laat een lopende fase los die nooit klaar komt, bijvoorbeeld omdat de machine waarop hij draaide "
@@ -287,14 +290,15 @@ public class HivebrainTools {
         for (Step step : steps) {
             switch (decision) {
                 case APPROVE -> workflow.approve(step.id(), comment);
-                case REJECT -> workflow.reject(step.id(), comment);
+                case REJECT -> workflow.reject(step.id(), comment, args.path("saveAsLesson").asBoolean(false));
                 case ABANDON -> workflow.abandon(step.id(), comment);
             }
         }
         String phases = String.join(", ", steps.stream().map(Step::phase).toList());
         return switch (decision) {
             case APPROVE -> "Fase " + phases + " goedgekeurd. " + nextMessage(runId);
-            case REJECT -> "Fase " + phases + " afgekeurd. " + nextMessage(runId);
+            case REJECT -> "Fase " + phases + " afgekeurd" + (args.path("saveAsLesson").asBoolean(false)
+                    ? " en de opmerking is bewaard als les voor dit project" : "") + ". " + nextMessage(runId);
             case ABANDON -> "Fase " + phases + " losgelaten. " + nextMessage(runId);
         };
     }

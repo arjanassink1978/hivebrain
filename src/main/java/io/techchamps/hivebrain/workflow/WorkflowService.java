@@ -29,10 +29,11 @@ public class WorkflowService {
     private final WorkflowProperties properties;
     private final ObjectMapper mapper;
     private final ExecutionPlanner planner;
+    private final KnowledgeLearning learning;
 
     public WorkflowService(RunService runs, ProjectService projects, LocalRepositories localRepositories,
                            WorkflowEngine engine, WorkflowProperties properties, ObjectMapper mapper,
-                           ExecutionPlanner planner) {
+                           ExecutionPlanner planner, KnowledgeLearning learning) {
         this.runs = runs;
         this.projects = projects;
         this.localRepositories = localRepositories;
@@ -40,6 +41,7 @@ public class WorkflowService {
         this.properties = properties;
         this.mapper = mapper;
         this.planner = planner;
+        this.learning = learning;
     }
 
     /** De eerste openstaande actie van een run; zie {@link #nextAll} bij parallelle fasen. */
@@ -81,6 +83,7 @@ public class WorkflowService {
     public Step approve(UUID stepId, String comment) {
         Step step = requireWaiting(stepId);
         Step approved = runs.updateStep(stepId, StepStatus.APPROVED, null, decision(true, comment), null);
+        learning.afterStep(approved, StepStatus.APPROVED);
         if (properties.pushOnApprove()) {
             push(runs.getRun(step.runId()), approved);
         }
@@ -95,8 +98,21 @@ public class WorkflowService {
 
     /** Keurt een stap af; de opmerking gaat als feedback mee naar de volgende poging. */
     public Step reject(UUID stepId, String comment) {
+        return reject(stepId, comment, false);
+    }
+
+    /**
+     * Keurt een stap af. Met {@code saveAsLesson} bewaart het brein de opmerking ook als les voor dit project; dat doet
+     * het alleen als het teamlid dat zelf vroeg.
+     */
+    public Step reject(UUID stepId, String comment, boolean saveAsLesson) {
         requireWaiting(stepId);
-        return runs.updateStep(stepId, StepStatus.REJECTED, null, decision(false, comment), null);
+        Step rejected = runs.updateStep(stepId, StepStatus.REJECTED, null, decision(false, comment), null);
+        learning.afterStep(rejected, StepStatus.REJECTED);
+        if (saveAsLesson) {
+            learning.saveLesson(rejected, comment);
+        }
+        return rejected;
     }
 
     /** Laat een stap los die nooit klaar komt, bijvoorbeeld na het afsluiten van de installatie waarop hij draaide. */

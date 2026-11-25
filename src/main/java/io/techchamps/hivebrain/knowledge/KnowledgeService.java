@@ -55,8 +55,16 @@ public class KnowledgeService {
     private static final String ATTRIBUTE_FILTER = """
             (CAST(:phase AS text) IS NULL OR k.phase = CAST(:phase AS text))
               AND (CAST(:type AS text) IS NULL OR k.type = CAST(:type AS text))""";
+    /**
+     * Bij zoeken geldt een item zonder fase voor elke fase: het is algemene kennis. Het type blijft een exact filter. Met
+     * {@code activeOnly} (de agents) tellen alleen geactiveerde items mee; kandidaten wacht eerst een teamlid.
+     */
+    private static final String SEARCH_ATTRIBUTE_FILTER = """
+            (CAST(:phase AS text) IS NULL OR k.phase IS NULL OR k.phase = CAST(:phase AS text))
+              AND (CAST(:type AS text) IS NULL OR k.type = CAST(:type AS text))""";
     private static final String VISIBLE_FILTER =
-            "k.status <> 'archived' AND " + SCOPE_FILTER + " AND " + ATTRIBUTE_FILTER;
+            "k.status <> 'archived' AND (CAST(:activeOnly AS boolean) IS NOT TRUE OR k.status = 'active') AND "
+                    + SCOPE_FILTER + " AND " + SEARCH_ATTRIBUTE_FILTER;
 
     /**
      * Grenzen op de invoer. Het embedding-model leest maar een beperkt aantal tokens; kennis die daar ruim
@@ -203,6 +211,12 @@ public class KnowledgeService {
      */
     @Transactional(readOnly = true)
     public List<SearchHit> search(UUID projectId, String query, String phase, String type, int limit) {
+        return search(projectId, query, phase, type, limit, false);
+    }
+
+    /** Als {@link #search(UUID, String, String, String, int)}; met {@code activeOnly} alleen geactiveerde kennis (voor agents). */
+    @Transactional(readOnly = true)
+    public List<SearchHit> search(UUID projectId, String query, String phase, String type, int limit, boolean activeOnly) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("Zoekvraag mag niet leeg zijn");
         }
@@ -214,6 +228,7 @@ public class KnowledgeService {
         params.put("project", projectId);
         params.put("phase", phase);
         params.put("type", type);
+        params.put("activeOnly", activeOnly);
         params.put("model", embeddings.modelId());
         params.put("embedding", toVectorLiteral(vector));
         params.put("candidates", candidates);

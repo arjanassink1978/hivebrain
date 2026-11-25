@@ -25,6 +25,8 @@ Hive Flow (live agents, tokens en kosten): http://127.0.0.1:8080/flow
 3. Als het wachtcommando klaar is: toon het resultaat aan de gebruiker (`show_artifact` met `ontwerp` of `mutation-rapport`, en de samenvatting uit
    `status`) en vraag om goedkeuring. Roep `approve` of `reject` alleen aan als de gebruiker dat zegt. Bij afkeuren
    geef je de reden mee; die gaat als feedback naar de volgende poging.
+   Vraag de gebruiker bij een afkeuring altijd of die reden ook als les voor dit project bewaard moet worden
+   (`saveAsLesson`). Alleen bij ja zet je `saveAsLesson` op true; bewaar nooit een les zonder dat de gebruiker dat wil.
 4. Na goedkeuring start `execute_next` de volgende fase. Herhaal tot `status` COMPLETE meldt.
 5. Hoort de repository nog bij geen project, gebruik dan `create_project` met de remote-URL (`git remote get-url origin`).
 6. Zoek eerst met `search_knowledge` als de gebruiker naar conventies of eerdere lessen vraagt; leg nieuwe lessen vast

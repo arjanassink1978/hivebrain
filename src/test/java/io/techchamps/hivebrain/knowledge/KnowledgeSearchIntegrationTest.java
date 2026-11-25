@@ -170,6 +170,33 @@ class KnowledgeSearchIntegrationTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void knowledgeWithoutAPhaseAppliesToEveryPhaseButOtherPhasesDoNot() {
+        KnowledgeItem general = global(null, "convention", "Foutafhandeling",
+                "Vertaal domeinexcepties centraal naar problem details");
+        KnowledgeItem unitOnly = global("UNIT", "convention", "Foutafhandeling testen",
+                "Test dat domeinexcepties worden vertaald naar problem details");
+
+        List<UUID> found = ids(knowledge.search(null, "domeinexcepties problem details", "CODE", null, 5));
+
+        assertThat(found).contains(general.id()).doesNotContain(unitOnly.id());
+        assertThat(ids(knowledge.search(null, "domeinexcepties problem details", "UNIT", null, 5)))
+                .contains(general.id(), unitOnly.id());
+    }
+
+    @Test
+    void agentsOnlyGetActivatedKnowledge() {
+        KnowledgeItem item = global(null, "convention", "Foutafhandeling",
+                "Vertaal domeinexcepties centraal naar problem details");
+
+        assertThat(ids(knowledge.search(null, "domeinexcepties", "CODE", null, 5, true))).isEmpty();
+        assertThat(ids(knowledge.search(null, "domeinexcepties", "CODE", null, 5))).containsExactly(item.id());
+
+        knowledge.setStatus(item.id(), "active");
+
+        assertThat(ids(knowledge.search(null, "domeinexcepties", "CODE", null, 5, true))).containsExactly(item.id());
+    }
+
     private KnowledgeItem global(String phase, String type, String title, String content) {
         return add(Scope.GLOBAL, null, phase, type, title, content);
     }
