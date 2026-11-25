@@ -2,5 +2,7 @@ target/
 .idea/
 *.iml
 .DS_Store
-.vscode/
+.vscode/*
+!.vscode/mcp.json
+!.vscode/tasks.json
 src/test/resources/sample-project/target/

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Start Hivebrain als hij nog niet draait: Postgres (docker compose) + de orchestrator op de achtergrond.
+# Idempotent: draait hij al, dan doet dit niets. Logs: ~/.hivebrain/hivebrain.log
+# Model en budget aanpassen via omgevingsvariabelen, bv. HIVEBRAIN_WORKFLOW_MODEL=haiku HIVEBRAIN_WORKFLOW_MAX_BUDGET_USD=0.5
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HEALTH="http://127.0.0.1:8080/actuator/health"
+LOG_DIR="$HOME/.hivebrain"
+LOG="$LOG_DIR/hivebrain.log"
+JAR="$ROOT/target/hivebrain-0.1.0-SNAPSHOT.jar"
+
+healthy() { curl -fs -m 2 -o /dev/null "$HEALTH"; }
+
+if healthy; then exit 0; fi
+
+mkdir -p "$LOG_DIR"
+cd "$ROOT"
+
+docker compose up -d --wait >>"$LOG" 2>&1
+
+# Bouw de jar als hij ontbreekt of de broncode nieuwer is.
+if [ ! -f "$JAR" ] || [ -n "$(find src pom.xml -newer "$JAR" -type f -print -quit)" ]; then
+  echo "Hivebrain bouwen..." >&2
+  mvn -q package -DskipTests >>"$LOG" 2>&1
+fi
+
+nohup java -jar "$JAR" >>"$LOG" 2>&1 &
+disown
+
+for _ in $(seq 1 120); do
+  if healthy; then echo "Hivebrain draait op http://127.0.0.1:8080/mcp" >&2; exit 0; fi
+  sleep 1
+done
+echo "Hivebrain startte niet binnen 2 minuten; zie $LOG" >&2
+exit 1
