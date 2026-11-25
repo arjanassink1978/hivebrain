@@ -12,8 +12,11 @@ public record Project(
         Thresholds thresholds,
         Instant createdAt) {
 
-    /** Een gekoppelde repository. Voor nu een lokale klone op de runner. */
-    public record RepositoryRef(String name, String path) {
+    /**
+     * Een gekoppelde repository, centraal vastgelegd met zijn remote-URL. Waar de repository op een machine staat
+     * verschilt per teamlid en staat in de configuratie van de lokale installatie (zie {@link LocalRepositories}).
+     */
+    public record RepositoryRef(String name, String remoteUrl) {
     }
 
     /** Drempels voor de gates. Standaard: 80% mutation score, 80% line coverage, maximaal 3 pogingen. */

@@ -22,9 +22,11 @@ public class ProjectController {
     }
 
     private final ProjectService projects;
+    private final LocalRepositories localRepositories;
 
-    public ProjectController(ProjectService projects) {
+    public ProjectController(ProjectService projects, LocalRepositories localRepositories) {
         this.projects = projects;
+        this.localRepositories = localRepositories;
     }
 
     @PostMapping
@@ -41,5 +43,11 @@ public class ProjectController {
     @GetMapping("/{id}")
     public Project get(@PathVariable UUID id) {
         return projects.get(id);
+    }
+
+    /** Welke repositories van dit project op deze machine beschikbaar zijn. */
+    @GetMapping("/{id}/local-repositories")
+    public List<LocalRepositories.Status> localRepositories(@PathVariable UUID id) {
+        return localRepositories.statusFor(projects.get(id));
     }
 }

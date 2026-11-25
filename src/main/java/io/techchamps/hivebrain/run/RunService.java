@@ -7,47 +7,61 @@ import io.techchamps.hivebrain.common.NotFoundException;
 import io.techchamps.hivebrain.common.Rows;
 import io.techchamps.hivebrain.project.ProjectService;
 import io.techchamps.hivebrain.run.RunModels.Event;
+import io.techchamps.hivebrain.run.RunModels.OpenWork;
 import io.techchamps.hivebrain.run.RunModels.Run;
 import io.techchamps.hivebrain.run.RunModels.RunDetail;
 import io.techchamps.hivebrain.run.RunModels.RunStatus;
 import io.techchamps.hivebrain.run.RunModels.Step;
 import io.techchamps.hivebrain.run.RunModels.StepStatus;
 import io.techchamps.hivebrain.run.RunModels.Totals;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.text.Normalizer;
+import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
 public class RunService {
 
     private static final String RUN_COLUMNS =
-            "id, project_id, title, description, status, current_phase, started_at, finished_at";
+            "id, project_id, title, description, status, current_phase, created_by, branch, started_at, finished_at";
     private static final String STEP_COLUMNS =
-            "id, run_id, phase, agent, attempt, status, gate_outcome, approval, started_at, finished_at";
+            "id, run_id, phase, agent, attempt, status, gate_outcome, approval, performed_by, commits, started_at, finished_at";
     private static final String EVENT_COLUMNS =
             "id, run_id, step_id, occurred_at, type, payload, input_tokens, output_tokens, cost_usd";
 
     private final JdbcClient jdbc;
     private final ObjectMapper mapper;
     private final ProjectService projects;
+    private final String user;
 
-    public RunService(JdbcClient jdbc, ObjectMapper mapper, ProjectService projects) {
+    public RunService(JdbcClient jdbc, ObjectMapper mapper, ProjectService projects,
+                      @Value("${hivebrain.user}") String user) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.projects = projects;
+        this.user = user;
     }
 
     @Transactional
     public Run start(UUID projectId, String title, String description) {
         projects.get(projectId);
-        Run run = jdbc.sql("INSERT INTO workflow_runs (project_id, title, description) "
-                        + "VALUES (:project, :title, :description) RETURNING " + RUN_COLUMNS)
+        UUID id = UUID.randomUUID();
+        Run run = jdbc.sql("INSERT INTO workflow_runs (id, project_id, title, description, created_by, branch) "
+                        + "VALUES (:id, :project, :title, :description, :createdBy, :branch) RETURNING " + RUN_COLUMNS)
+                .param("id", id)
+                .param("branch", branchName(id, title))
                 .param("project", projectId)
+                .param("createdBy", user)
                 .param("title", title)
                 .param("description", description)
                 .query(runMapper())
@@ -68,15 +82,42 @@ public class RunService {
     /** De runs van een project, nieuwste eerst, optioneel gefilterd op status. */
     public List<Run> listForProject(UUID projectId, RunStatus status, int limit) {
         projects.get(projectId);
+        return list(projectId, status, null, limit);
+    }
+
+    /** Runs over alle projecten, nieuwste eerst. Alle filters zijn optioneel. */
+    public List<Run> list(UUID projectId, RunStatus status, String createdBy, int limit) {
         int max = Math.max(1, Math.min(limit, 100));
-        return jdbc.sql("SELECT " + RUN_COLUMNS + " FROM workflow_runs WHERE project_id = :project "
+        return jdbc.sql("SELECT " + RUN_COLUMNS + " FROM workflow_runs "
+                        + "WHERE (CAST(:project AS uuid) IS NULL OR project_id = CAST(:project AS uuid)) "
                         + "AND (CAST(:status AS text) IS NULL OR status = CAST(:status AS text)) "
+                        + "AND (CAST(:createdBy AS text) IS NULL OR created_by = CAST(:createdBy AS text)) "
                         + "ORDER BY started_at DESC, id LIMIT :limit")
                 .param("project", projectId)
                 .param("status", status == null ? null : status.name())
+                .param("createdBy", createdBy)
                 .param("limit", max)
                 .query(runMapper())
                 .list();
+    }
+
+    /**
+     * Het openstaande werk: alle lopende runs met hun open stap. Een teamlid ziet zo waar een fase wacht op
+     * goedkeuring, wat er onderhanden is en bij welke runs de volgende fase kan beginnen.
+     */
+    public List<OpenWork> openWork(int limit) {
+        List<Run> running = list(null, RunStatus.RUNNING, null, limit);
+        if (running.isEmpty()) {
+            return List.of();
+        }
+        List<Step> open = jdbc.sql("SELECT " + STEP_COLUMNS + " FROM workflow_steps WHERE run_id IN (:runs) "
+                        + "AND status IN ('RUNNING', 'WAITING_FOR_APPROVAL')")
+                .param("runs", running.stream().map(Run::id).toList())
+                .query(stepMapper())
+                .list();
+        return running.stream()
+                .map(run -> new OpenWork(run, open.stream().filter(s -> s.runId().equals(run.id())).findFirst().orElse(null)))
+                .toList();
     }
 
     public RunDetail detail(UUID runId) {
@@ -102,19 +143,29 @@ public class RunService {
     @Transactional
     public Step startStep(UUID runId, String phase, String agent) {
         Run run = requireRunning(runId);
+        findOpenStep(runId).ifPresent(open -> {
+            throw openStepConflict(runId, open);
+        });
         int attempt = jdbc.sql("SELECT count(*) FROM workflow_steps WHERE run_id = :run AND phase = :phase")
                 .param("run", runId)
                 .param("phase", phase)
                 .query(Integer.class)
                 .single() + 1;
-        Step step = jdbc.sql("INSERT INTO workflow_steps (run_id, phase, agent, attempt) "
-                        + "VALUES (:run, :phase, :agent, :attempt) RETURNING " + STEP_COLUMNS)
-                .param("run", runId)
-                .param("phase", phase)
-                .param("agent", agent)
-                .param("attempt", attempt)
-                .query(stepMapper())
-                .single();
+        Step step;
+        try {
+            step = jdbc.sql("INSERT INTO workflow_steps (run_id, phase, agent, attempt, performed_by) "
+                            + "VALUES (:run, :phase, :agent, :attempt, :by) RETURNING " + STEP_COLUMNS)
+                    .param("run", runId)
+                    .param("phase", phase)
+                    .param("agent", agent)
+                    .param("attempt", attempt)
+                    .param("by", user)
+                    .query(stepMapper())
+                    .single();
+        } catch (DuplicateKeyException e) {
+            // Twee teamleden die tegelijk beginnen: de unieke index laat er maar een door.
+            throw new IllegalStateException("Een ander teamlid was je net voor: deze run heeft al een open stap");
+        }
         jdbc.sql("UPDATE workflow_runs SET current_phase = :phase WHERE id = :run")
                 .param("phase", phase)
                 .param("run", run.id())
@@ -125,16 +176,26 @@ public class RunService {
     }
 
     @Transactional
-    public Step updateStep(UUID stepId, StepStatus status, JsonNode gateOutcome, JsonNode approval) {
+    public Step updateStep(UUID stepId, StepStatus status, JsonNode gateOutcome, JsonNode approval, JsonNode commits) {
         Step current = getStep(stepId);
+        if (current.status().isTerminal()) {
+            throw new IllegalStateException("Stap " + stepId + " is al afgerond (" + current.status()
+                    + ") en kan niet meer wijzigen; start een nieuwe poging");
+        }
+        if (commits != null && !commits.isObject()) {
+            throw new IllegalArgumentException("commits moet een object zijn: repositorynaam naar commit");
+        }
+        JsonNode approvalWithWho = withWhoAndWhen(approval);
         Step updated = jdbc.sql("UPDATE workflow_steps SET status = :status, "
                         + "gate_outcome = coalesce(:gate::jsonb, gate_outcome), "
                         + "approval = coalesce(:approval::jsonb, approval), "
+                        + "commits = commits || coalesce(:commits::jsonb, '{}'::jsonb), "
                         + "finished_at = CASE WHEN :terminal THEN now() ELSE finished_at END "
                         + "WHERE id = :id RETURNING " + STEP_COLUMNS)
                 .param("status", status.name())
                 .param("gate", gateOutcome == null ? null : Rows.toJson(mapper, gateOutcome))
-                .param("approval", approval == null ? null : Rows.toJson(mapper, approval))
+                .param("approval", approvalWithWho == null ? null : Rows.toJson(mapper, approvalWithWho))
+                .param("commits", commits == null ? null : Rows.toJson(mapper, commits))
                 .param("terminal", status.isTerminal())
                 .param("id", stepId)
                 .query(stepMapper())
@@ -143,8 +204,11 @@ public class RunService {
         if (gateOutcome != null) {
             payload.set("gateOutcome", gateOutcome);
         }
-        if (approval != null) {
-            payload.set("approval", approval);
+        if (approvalWithWho != null) {
+            payload.set("approval", approvalWithWho);
+        }
+        if (commits != null) {
+            payload.set("commits", commits);
         }
         logEvent(current.runId(), stepId, "step." + status.name().toLowerCase(), payload, 0, 0, BigDecimal.ZERO);
         return updated;
@@ -167,6 +231,12 @@ public class RunService {
             throw new IllegalArgumentException("Een run kan alleen met een eindstatus worden afgesloten");
         }
         requireRunning(runId);
+        if (status == RunStatus.COMPLETED) {
+            findOpenStep(runId).ifPresent(open -> {
+                throw new IllegalStateException("Run " + runId + " heeft nog een open stap (fase " + open.phase()
+                        + ", " + open.status() + "); rond die eerst af voordat je de run voltooit");
+            });
+        }
         Run run = jdbc.sql("UPDATE workflow_runs SET status = :status, finished_at = now() WHERE id = :id RETURNING " + RUN_COLUMNS)
                 .param("status", status.name())
                 .param("id", runId)
@@ -182,6 +252,47 @@ public class RunService {
                 .query(stepMapper())
                 .optional()
                 .orElseThrow(() -> new NotFoundException("Stap", stepId));
+    }
+
+    private Optional<Step> findOpenStep(UUID runId) {
+        return jdbc.sql("SELECT " + STEP_COLUMNS + " FROM workflow_steps WHERE run_id = :run "
+                        + "AND status IN ('RUNNING', 'WAITING_FOR_APPROVAL')")
+                .param("run", runId)
+                .query(stepMapper())
+                .optional();
+    }
+
+    private static IllegalStateException openStepConflict(UUID runId, Step open) {
+        return new IllegalStateException("Run " + runId + " heeft al een open stap: fase " + open.phase() + " ("
+                + open.status() + ", door " + open.performedBy() + "). Rond die eerst af voordat een volgende fase begint.");
+    }
+
+    /** Vult bij een goedkeuring aan wie het deed en wanneer, als de aanroeper dat niet zelf meegaf. */
+    private JsonNode withWhoAndWhen(JsonNode approval) {
+        if (approval == null || !approval.isObject()) {
+            return approval;
+        }
+        ObjectNode copy = ((ObjectNode) approval).deepCopy();
+        if (!copy.hasNonNull("by")) {
+            copy.put("by", user);
+        }
+        if (!copy.hasNonNull("at")) {
+            copy.put("at", Instant.now().toString());
+        }
+        return copy;
+    }
+
+    /** Naam van de branch waarop een run in de repositories werkt: hivebrain/{korte id}-{titel als slug}. */
+    static String branchName(UUID id, String title) {
+        String slug = Normalizer.normalize(title == null ? "" : title, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("^-+|-+$", "");
+        if (slug.length() > 40) {
+            slug = slug.substring(0, 40).replaceAll("-+$", "");
+        }
+        return "hivebrain/" + id.toString().substring(0, 8) + "-" + (slug.isEmpty() ? "run" : slug);
     }
 
     private Run requireRunning(UUID runId) {
@@ -211,8 +322,8 @@ public class RunService {
         return (rs, i) -> new Run(
                 Rows.uuid(rs, "id"), Rows.uuid(rs, "project_id"),
                 rs.getString("title"), rs.getString("description"),
-                RunStatus.valueOf(rs.getString("status")), rs.getString("current_phase"),
-                Rows.instant(rs, "started_at"), Rows.instant(rs, "finished_at"));
+                RunStatus.valueOf(rs.getString("status")), rs.getString("current_phase"), rs.getString("created_by"),
+                rs.getString("branch"), Rows.instant(rs, "started_at"), Rows.instant(rs, "finished_at"));
     }
 
     private RowMapper<Step> stepMapper() {
@@ -220,6 +331,7 @@ public class RunService {
                 Rows.uuid(rs, "id"), Rows.uuid(rs, "run_id"), rs.getString("phase"), rs.getString("agent"),
                 rs.getInt("attempt"), StepStatus.valueOf(rs.getString("status")),
                 Rows.json(mapper, rs, "gate_outcome"), Rows.json(mapper, rs, "approval"),
+                rs.getString("performed_by"), Rows.json(mapper, rs, "commits"),
                 Rows.instant(rs, "started_at"), Rows.instant(rs, "finished_at"));
     }
 

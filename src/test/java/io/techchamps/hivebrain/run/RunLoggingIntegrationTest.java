@@ -13,6 +13,7 @@ import io.techchamps.hivebrain.run.RunModels.StepStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 
@@ -36,19 +37,21 @@ class RunLoggingIntegrationTest {
     RunService runs;
     @Autowired
     ObjectMapper mapper;
+    @Value("${hivebrain.user}")
+    String configuredUser;
 
     Project project;
 
     @BeforeEach
     void setUp() {
         reset.run();
-        project = projects.create("project", List.of(new Project.RepositoryRef("api", "/repos/api")));
+        project = projects.create("project", List.of(new Project.RepositoryRef("api", "git@github.com:acme/api.git")));
     }
 
     @Test
     void projectStartsWithDefaultThresholds() {
         assertThat(project.thresholds()).isEqualTo(new Project.Thresholds(80, 80, 3));
-        assertThat(project.repositories()).containsExactly(new Project.RepositoryRef("api", "/repos/api"));
+        assertThat(project.repositories()).containsExactly(new Project.RepositoryRef("api", "git@github.com:acme/api.git"));
     }
 
     @Test
@@ -61,9 +64,9 @@ class RunLoggingIntegrationTest {
         runs.addEvent(run.id(), code.id(), "tool.call", mapper.createObjectNode().put("tool", "build"),
                 0, 0, null);
         runs.updateStep(code.id(), StepStatus.WAITING_FOR_APPROVAL,
-                mapper.createObjectNode().put("build", "ok"), null);
+                mapper.createObjectNode().put("build", "ok"), null, null);
         runs.updateStep(code.id(), StepStatus.APPROVED, null,
-                mapper.createObjectNode().put("by", "arjan").put("approved", true));
+                mapper.createObjectNode().put("by", "arjan").put("approved", true), null);
         runs.addEvent(run.id(), null, "llm.call", null, 800, 200, new BigDecimal("0.008000"));
         runs.finish(run.id(), RunStatus.COMPLETED);
 
@@ -89,12 +92,21 @@ class RunLoggingIntegrationTest {
     }
 
     @Test
+    void recordsWhoStartedTheRun() {
+        Run run = runs.start(project.id(), "Titel", null);
+
+        assertThat(run.createdBy()).isEqualTo(configuredUser).isNotBlank();
+        assertThat(runs.getRun(run.id()).createdBy()).isEqualTo(configuredUser);
+    }
+
+    @Test
     void numbersAttemptsPerPhase() {
         Run run = runs.start(project.id(), "Titel", null);
 
         Step first = runs.startStep(run.id(), "UNIT", "unit-test-agent");
-        runs.updateStep(first.id(), StepStatus.REJECTED, null, mapper.createObjectNode().put("comment", "meer randgevallen"));
+        runs.updateStep(first.id(), StepStatus.REJECTED, null, mapper.createObjectNode().put("comment", "meer randgevallen"), null);
         Step second = runs.startStep(run.id(), "UNIT", "unit-test-agent");
+        runs.updateStep(second.id(), StepStatus.APPROVED, null, null, null);
         Step other = runs.startStep(run.id(), "COMPONENT", "component-test-agent");
 
         assertThat(first.attempt()).isEqualTo(1);

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.techchamps.hivebrain.run.RunModels.Artifact;
 import io.techchamps.hivebrain.run.RunModels.ArtifactSummary;
 import io.techchamps.hivebrain.run.RunModels.Event;
+import io.techchamps.hivebrain.run.RunModels.OpenWork;
 import io.techchamps.hivebrain.run.RunModels.Run;
 import io.techchamps.hivebrain.run.RunModels.RunDetail;
 import io.techchamps.hivebrain.run.RunModels.RunStatus;
@@ -38,7 +39,7 @@ public class RunController {
     public record StartStepRequest(@NotBlank String phase, @NotBlank String agent) {
     }
 
-    public record UpdateStepRequest(@NotNull StepStatus status, JsonNode gateOutcome, JsonNode approval) {
+    public record UpdateStepRequest(@NotNull StepStatus status, JsonNode gateOutcome, JsonNode approval, JsonNode commits) {
     }
 
     public record AddEventRequest(
@@ -84,6 +85,22 @@ public class RunController {
         return runs.listForProject(projectId, status, limit);
     }
 
+    /** Runs over alle projecten, bijvoorbeeld om te zien wat een collega startte. */
+    @GetMapping("/runs")
+    public List<Run> listAll(
+            @RequestParam(required = false) UUID projectId,
+            @RequestParam(required = false) RunStatus status,
+            @RequestParam(required = false) String createdBy,
+            @RequestParam(defaultValue = "20") int limit) {
+        return runs.list(projectId, status, createdBy, limit);
+    }
+
+    /** Het openstaande werk: lopende runs met hun open stap, voor wie iets wil oppakken of goedkeuren. */
+    @GetMapping("/work")
+    public List<OpenWork> openWork(@RequestParam(defaultValue = "50") int limit) {
+        return runs.openWork(limit);
+    }
+
     @PostMapping("/runs/{runId}/artifacts")
     @ResponseStatus(HttpStatus.CREATED)
     public Artifact addArtifact(@PathVariable UUID runId, @Valid @RequestBody AddArtifactRequest request) {
@@ -114,7 +131,7 @@ public class RunController {
 
     @PatchMapping("/steps/{stepId}")
     public Step updateStep(@PathVariable UUID stepId, @Valid @RequestBody UpdateStepRequest request) {
-        return runs.updateStep(stepId, request.status(), request.gateOutcome(), request.approval());
+        return runs.updateStep(stepId, request.status(), request.gateOutcome(), request.approval(), request.commits());
     }
 
     @PostMapping("/runs/{runId}/events")

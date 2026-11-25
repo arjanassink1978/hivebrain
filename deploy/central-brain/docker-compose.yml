@@ -1,0 +1,31 @@
+# Het centrale brein: één Postgres met pgvector die alle teamleden delen.
+# Elk teamlid draait Hivebrain lokaal en wijst met HIVEBRAIN_DB_URL naar deze server.
+#
+#   cp .env.example .env     # vul een sterk wachtwoord in
+#   docker compose up -d
+#
+# Standaard luistert de database alleen op localhost. Wil je dat teamleden er via het netwerk bij kunnen, zet dan
+# HIVEBRAIN_DB_BIND op het interne adres van de server (niet 0.0.0.0 op een netwerk waar je niet iedereen vertrouwt)
+# en zet TLS aan, of laat teamleden via een VPN of SSH-tunnel verbinden. De database is de enige toegangscontrole:
+# Hivebrain heeft zelf geen inlog.
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: hivebrain-brain
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hivebrain
+      POSTGRES_USER: hivebrain
+      POSTGRES_PASSWORD: ${HIVEBRAIN_DB_PASSWORD:?Zet HIVEBRAIN_DB_PASSWORD in .env}
+    ports:
+      - "${HIVEBRAIN_DB_BIND:-127.0.0.1}:5432:5432"
+    volumes:
+      - brain-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hivebrain -d hivebrain"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  brain-data:

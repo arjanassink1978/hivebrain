@@ -41,7 +41,7 @@ class ApiFlowIntegrationTest {
     @Test
     void runIsLoggedAndKnowledgeIsFoundThroughTheApi() throws Exception {
         String projectId = create("/api/projects",
-                "{\"name\":\"webshop\",\"repositories\":[{\"name\":\"api\",\"path\":\"/repos/api\"}]}");
+                "{\"name\":\"webshop\",\"repositories\":[{\"name\":\"api\",\"remoteUrl\":\"git@github.com:acme/api.git\"}]}");
         String runId = create("/api/projects/" + projectId + "/runs",
                 "{\"title\":\"Orders endpoint\",\"description\":\"GET /orders\"}");
         String stepId = create("/api/runs/" + runId + "/steps", "{\"phase\":\"CODE\",\"agent\":\"developer\"}");
@@ -127,6 +127,38 @@ class ApiFlowIntegrationTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(delete("/api/knowledge/" + knowledgeId)).andExpect(status().isNoContent());
         mvc.perform(get("/api/knowledge/" + knowledgeId)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void teamMembersCanSeeWhatToPickUpAndWhichRepositoriesAreAvailableLocally() throws Exception {
+        String projectId = create("/api/projects",
+                "{\"name\":\"overdracht\",\"repositories\":[{\"name\":\"api\",\"remoteUrl\":\"git@github.com:acme/api.git\"}]}");
+        String runId = create("/api/projects/" + projectId + "/runs", "{\"title\":\"Orders endpoint\"}");
+        String stepId = create("/api/runs/" + runId + "/steps", "{\"phase\":\"CODE\",\"agent\":\"developer\"}");
+        mvc.perform(patch("/api/steps/" + stepId).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"WAITING_FOR_APPROVAL\",\"commits\":{\"api\":\"abc123\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.commits.api").value("abc123"));
+
+        // Een tweede fase kan pas starten als de eerste is goedgekeurd.
+        mvc.perform(post("/api/runs/" + runId + "/steps").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phase\":\"UNIT\",\"agent\":\"unit-test-agent\"}"))
+                .andExpect(status().isConflict());
+
+        mvc.perform(get("/api/work"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].run.id").value(runId))
+                .andExpect(jsonPath("$[0].run.branch").value(org.hamcrest.Matchers.startsWith("hivebrain/")))
+                .andExpect(jsonPath("$[0].openStep.status").value("WAITING_FOR_APPROVAL"));
+        mvc.perform(get("/api/runs").param("status", "RUNNING"))
+                .andExpect(jsonPath("$.length()").value(1));
+
+        mvc.perform(get("/api/projects/" + projectId + "/local-repositories"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].name").value("api"))
+                .andExpect(jsonPath("$[0].remoteUrl").value("git@github.com:acme/api.git"))
+                .andExpect(jsonPath("$[0].available").value(false));
     }
 
     @Test

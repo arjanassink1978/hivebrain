@@ -36,6 +36,8 @@ public final class RunModels {
             String description,
             RunStatus status,
             String currentPhase,
+            String createdBy,
+            String branch,
             Instant startedAt,
             Instant finishedAt) {
     }
@@ -49,8 +51,14 @@ public final class RunModels {
             StepStatus status,
             JsonNode gateOutcome,
             JsonNode approval,
+            String performedBy,
+            JsonNode commits,
             Instant startedAt,
             Instant finishedAt) {
+    }
+
+    /** Een lopende run met zijn open stap, als die er is. Zonder open stap kan de volgende fase beginnen. */
+    public record OpenWork(Run run, Step openStep) {
     }
 
     public record Event(

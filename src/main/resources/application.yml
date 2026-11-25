@@ -6,14 +6,22 @@ spring:
   application:
     name: hivebrain
   datasource:
-    url: jdbc:postgresql://localhost:5433/hivebrain
-    username: hivebrain
-    password: hivebrain
+    # Het gedeelde brein. Lokaal is dat docker-compose; voor het team wijs je naar de centrale server, bij voorkeur
+    # met TLS, bijvoorbeeld jdbc:postgresql://brein.intern:5432/hivebrain?sslmode=verify-full
+    url: ${HIVEBRAIN_DB_URL:jdbc:postgresql://localhost:5433/hivebrain}
+    username: ${HIVEBRAIN_DB_USER:hivebrain}
+    password: ${HIVEBRAIN_DB_PASSWORD:hivebrain}
   flyway:
     enabled: true
     locations: classpath:db/migration
+    # Flyway negeert standaard migraties die in de database staan maar niet in deze versie (*:future). In een gedeeld
+    # brein wil je dat juist niet: een installatie die achterloopt moet weigeren te starten in plaats van tegen een
+    # nieuwer schema te werken. Alleen overgeslagen oudere migraties worden nog genegeerd.
+    ignore-migration-patterns: "*:ignored"
 
 hivebrain:
+  # Wie deze installatie draait; wordt bij elke run vastgelegd. Standaard de gebruikersnaam van het systeem.
+  user: ${HIVEBRAIN_USER:${user.name}}
   embedding:
     provider: onnx
     # Moet overeenkomen met VECTOR(384) in de database.
