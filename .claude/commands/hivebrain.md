@@ -18,6 +18,13 @@ Hive Flow (live agents, tokens en kosten): http://127.0.0.1:8080/flow
 
 1. Nieuwe feature: roep `start_feature` aan met een korte titel en de eisen van de gebruiker. De eerste fase (ontwerp)
    draait op de achtergrond.
+   Raakt de feature meerdere repositories van het project (bijvoorbeeld een uitlogknop: backend en frontend), dan
+   splits je hem zelf: roep `list_projects` aan, zoek de andere repository als map naast deze (zelfde bovenliggende
+   map, naam van de repository; controleer met `git remote get-url origin`), en start per repository een eigen run met
+   `start_feature` en het deel van de eisen dat daar hoort. Start de backend eerst en neem het contract (endpoint,
+   statuscodes, headers) letterlijk op in de eisen voor de frontend, want een run ziet maar één repository.
+   Vraag de gebruiker niet om per repository een prompt. Vind je een map niet, zeg dat dan en ga door met de rest.
+   Elke run heeft een eigen `runId` en eigen goedkeuringen; houd ze apart bij en meld welke run waar op wacht.
 2. Wacht niet op de gebruiker: direct na `start_feature`, `execute_next` of `approve` met een volgende fase draai je
    `bin/hivebrain-wait <runId>` (absoluut pad in deze repository) als **achtergrondcommando** (`run_in_background`).
    Het eindigt zodra de fase klaar is en je wordt dan automatisch teruggeroepen. Poll niet zelf met `status`.
@@ -30,6 +37,8 @@ Hive Flow (live agents, tokens en kosten): http://127.0.0.1:8080/flow
    Staan er in `status` voorgestelde lessen (Hivebrain stelde ze zelf voor nadat een mislukte controle bij een volgende
    poging slaagde), vraag de gebruiker per les of die actief moet worden (`set_knowledge_status` met `active`), of
    weg mag (`archived`). Zet nooit zelf een les op active.
+   Een afkeuring start de nieuwe poging niet zelf: roep direct na `reject` `execute_next` aan (poging 2 of 3 van
+   dezelfde fase) en draai daarna weer `bin/hivebrain-wait <runId>` op de achtergrond.
 4. Na goedkeuring start `execute_next` de volgende fase. Herhaal tot `status` COMPLETE meldt.
 5. Hoort de repository nog bij geen project, gebruik dan `create_project` met de remote-URL (`git remote get-url origin`).
 6. Zoek eerst met `search_knowledge` als de gebruiker naar conventies of eerdere lessen vraagt; leg nieuwe lessen vast
