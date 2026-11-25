@@ -418,6 +418,12 @@ public class HivebrainTools {
             }
             sb.append('\n');
         }
+        List<KnowledgeItem> proposals = knowledge.list(run.projectId(), "candidate", null, "lesson", 50).stream()
+                .filter(k -> run.id().equals(k.sourceRunId())).toList();
+        if (!proposals.isEmpty()) {
+            sb.append("  voorgestelde lessen (wachten op jouw besluit, zie set_knowledge_status):\n");
+            proposals.forEach(k -> sb.append("    - ").append(k.title()).append(" (id ").append(k.id()).append(")\n"));
+        }
         if (withSteps) {
             steps.forEach(s -> sb.append("    ").append(s.phase()).append(" #").append(s.attempt()).append(" ")
                     .append(s.status()).append(" (").append(s.performedBy()).append(")\n"));

@@ -245,6 +245,36 @@ class PipelineEndToEndTest {
         assertThat(agent.calls.getFirst().prompt()).contains("Afkeuring in DESIGN");
     }
 
+    @Test
+    void aFailedControlThatLaterPassesBecomesAProposedLessonThatAgentsDoNotGetYet() {
+        Run run = runs.start(project.id(), "Verzendkosten", null);
+        approveThrough(run, Phase.CODE);
+
+        agent.failNextUnitTests = true;
+        Step failed = executor.startAndWait(run.id(), null);
+
+        assertThat(failed.status()).isEqualTo(StepStatus.FAILED);
+        assertThat(knowledge.list(project.id(), null, null, "lesson", 10)).isEmpty();   // nog niets geleerd
+
+        Step second = executor.startAndWait(run.id(), null);
+
+        assertThat(second.status()).isEqualTo(StepStatus.WAITING_FOR_APPROVAL);
+        List<KnowledgeItem> proposals = knowledge.list(project.id(), "candidate", null, "lesson", 10);
+        assertThat(proposals).hasSize(1);
+        KnowledgeItem lesson = proposals.getFirst();
+        assertThat(lesson.title()).startsWith("Controle faalde in UNIT:");
+        assertThat(lesson.content()).contains("poging 1").contains("Poging 2 slaagde").contains("Verzendkosten");
+        assertThat(lesson.phase()).isEqualTo("UNIT");
+        assertThat(lesson.sourceRunId()).isEqualTo(run.id());
+        assertThat(runs.detail(run.id()).events()).extracting(e -> e.type()).contains("knowledge.proposed");
+
+        // Een kandidaat telt niet mee voor agents: eerst moet een teamlid hem activeren.
+        assertThat(knowledge.search(project.id(), "Verzendkosten UNIT tests", "UNIT", null, 5, true)).isEmpty();
+        knowledge.setStatus(lesson.id(), "active");
+        assertThat(knowledge.search(project.id(), "Verzendkosten UNIT tests", "UNIT", null, 5, true))
+                .extracting(h -> h.item().id()).contains(lesson.id());
+    }
+
     private KnowledgeItem activeTip(String title, String content) {
         KnowledgeItem item = knowledge.add(new NewKnowledge(project.id(), Scope.PROJECT, null, "convention", title, content, null));
         return knowledge.setStatus(item.id(), "active");

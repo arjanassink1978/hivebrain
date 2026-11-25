@@ -90,6 +90,57 @@ public class KnowledgeLearning {
         }
     }
 
+    /**
+     * Stelt zelf een les voor als een mislukte controle bij een volgende poging wel slaagt: dan is er iets geleerd. De les
+     * is een kandidaat, dus agents krijgen hem pas mee nadat een teamlid hem activeert. Een les die er al is wordt niet
+     * nog eens voorgesteld. Geeft de les terug, of null als er niets nieuws was.
+     */
+    public KnowledgeItem proposeFromRecovery(Step recovered, Step failedBefore) {
+        try {
+            if (failedBefore == null || failedBefore.status() != StepStatus.FAILED
+                    || !failedBefore.phase().equals(recovered.phase()) || failedBefore.gateOutcome() == null
+                    || !failedBefore.gateOutcome().hasNonNull("summary")) {
+                return null;
+            }
+            String summary = failedBefore.gateOutcome().get("summary").asText().strip();
+            if (summary.isBlank()) {
+                return null;
+            }
+            Run run = runs.getRun(recovered.runId());
+            String title = shorten("Controle faalde in " + recovered.phase() + ": " + headline(summary), 200);
+            boolean known = knowledge.list(run.projectId(), null, recovered.phase(), "lesson", 200).stream()
+                    .anyMatch(k -> k.title().equals(title));
+            if (known) {
+                return null;
+            }
+            String content = "Bij de feature \"" + run.title() + "\" faalde de controle van fase " + recovered.phase()
+                    + " bij poging " + failedBefore.attempt() + ". Poging " + recovered.attempt()
+                    + " slaagde daarna. De melding was: " + shorten(summary, 1500);
+            KnowledgeItem lesson = knowledge.add(new NewKnowledge(run.projectId(), Scope.PROJECT, recovered.phase(),
+                    "lesson", title, shorten(content, 3900), run.id()));
+            runs.addEvent(recovered.runId(), recovered.id(), "knowledge.proposed", mapper.createObjectNode()
+                    .put("phase", recovered.phase()).put("itemId", lesson.id().toString()).put("title", lesson.title())
+                    .put("status", lesson.status()), 0, 0, BigDecimal.ZERO);
+            return lesson;
+        } catch (RuntimeException e) {
+            log.warn("Kon geen les voorstellen voor stap {}", recovered.id(), e);
+            return null;
+        }
+    }
+
+    /** De eerste zinvolle regel van een controlemelding; de kopregel ("Tests falen:") zegt zelf niets. */
+    static String headline(String summary) {
+        String[] lines = summary.split("\\R");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].replaceFirst("^\\[(ERROR|WARNING|INFO)\\]\\s*", "").strip();
+            boolean heading = i == 0 && line.endsWith(":") && lines.length > 1;
+            if (!line.isBlank() && !heading) {
+                return line;
+            }
+        }
+        return lines[0].strip();
+    }
+
     /** De kennis die de agents van deze stap kregen, uit hun vastgelegde opdrachten (eenmaal per item). */
     private Map<UUID, String> usedKnowledge(Step step) {
         Map<UUID, String> used = new LinkedHashMap<>();

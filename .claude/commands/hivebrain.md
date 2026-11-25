@@ -27,6 +27,9 @@ Hive Flow (live agents, tokens en kosten): http://127.0.0.1:8080/flow
    geef je de reden mee; die gaat als feedback naar de volgende poging.
    Vraag de gebruiker bij een afkeuring altijd of die reden ook als les voor dit project bewaard moet worden
    (`saveAsLesson`). Alleen bij ja zet je `saveAsLesson` op true; bewaar nooit een les zonder dat de gebruiker dat wil.
+   Staan er in `status` voorgestelde lessen (Hivebrain stelde ze zelf voor nadat een mislukte controle bij een volgende
+   poging slaagde), vraag de gebruiker per les of die actief moet worden (`set_knowledge_status` met `active`), of
+   weg mag (`archived`). Zet nooit zelf een les op active.
 4. Na goedkeuring start `execute_next` de volgende fase. Herhaal tot `status` COMPLETE meldt.
 5. Hoort de repository nog bij geen project, gebruik dan `create_project` met de remote-URL (`git remote get-url origin`).
 6. Zoek eerst met `search_knowledge` als de gebruiker naar conventies of eerdere lessen vraagt; leg nieuwe lessen vast

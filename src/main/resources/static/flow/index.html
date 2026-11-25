@@ -274,6 +274,8 @@ function applyEvent(r, ev, live) {
     pushLog(r, { at: ev.at, phase: pl.phase, kind: 'step', text: 'kennis "' + pl.title + '" ' + (pl.helpful ? 'hielp' : 'hielp niet') + ' · zekerheid ' + Number(pl.confidence).toFixed(2) });
   } else if (t === 'knowledge.learned') {
     pushLog(r, { at: ev.at, phase: pl.phase, kind: 'step', text: 'nieuwe les bewaard (' + pl.status + '): ' + pl.title });
+  } else if (t === 'knowledge.proposed') {
+    pushLog(r, { at: ev.at, phase: pl.phase, kind: 'step', text: 'les voorgesteld (kandidaat, wacht op jouw besluit): ' + pl.title });
   } else if (t === 'phase.result') {
     (r.results = r.results || {})[pl.phase] = pl;
   } else if (t === 'agent.prompt') {
@@ -575,6 +577,7 @@ function describeEvent(e) {
   if (t === 'agent.call') return pl.phase + ' · ' + pl.agent + ' stuurt het antwoord terug (' + (pl.success ? 'gelukt' : 'mislukt') + ')';
   if (t === 'knowledge.feedback') return pl.phase + ' · kennis "' + pl.title + '" ' + (pl.helpful ? 'hielp' : 'hielp niet') + ', zekerheid ' + Number(pl.confidence).toFixed(2);
   if (t === 'knowledge.learned') return pl.phase + ' · nieuwe les bewaard: ' + pl.title;
+  if (t === 'knowledge.proposed') return pl.phase + ' · les voorgesteld: ' + pl.title;
   if (t === 'gate.result') return pl.phase + ' · controle ' + pl.label + (pl.success ? ' geslaagd' : ' mislukt');
   if (t === 'mutation.iteration') return pl.phase + ' · mutation iteratie ' + pl.iteration + ': ' + Number(pl.score).toFixed(1) + '%';
   if (t === 'phase.result') return pl.phase + ' · resultaat: ' + pl.testCount + ' tests, ' + pl.fileCount + ' bestanden';

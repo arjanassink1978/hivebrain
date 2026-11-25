@@ -201,6 +201,8 @@ public class PhaseExecutor {
                     outcome.details(), null, commits.isEmpty() ? null : commits);
             if (!outcome.passed()) {
                 learning.afterStep(done, StepStatus.FAILED);
+            } else {
+                learning.proposeFromRecovery(done, job.previous());
             }
         } catch (RuntimeException e) {
             log.warn("Fase {} van run {} mislukte", phase, job.run().id(), e);
@@ -283,6 +285,8 @@ public class PhaseExecutor {
                     outcome.details(), null, commits.isEmpty() ? null : commits);
             if (!outcome.passed()) {
                 learning.afterStep(laneDone, StepStatus.FAILED);
+            } else {
+                learning.proposeFromRecovery(laneDone, lane.job.previous());
             }
         }
     }
