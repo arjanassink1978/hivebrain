@@ -72,6 +72,13 @@
   .bubble .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; margin-top: 4px; max-height: 92px; overflow: hidden; }
   .bubble.open .body { max-height: 420px; overflow: auto; }
   .bubble .via { color: var(--cyan); font-size: 11px; margin-top: 4px; }
+  #replaybar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--violet); border-radius: 8px; background: #181430; font-size: 12px; }
+  #replaybar input[type=range] { flex: 1; min-width: 160px; accent-color: var(--violet); }
+  #replaybar button, #replaybar select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; }
+  #replaybar .jumps { display: flex; gap: 4px; flex-wrap: wrap; }
+  #replaybar .jumps button { padding: 2px 7px; font-size: 11px; }
+  #replaybar .lbl2 { color: var(--dim); font-variant-numeric: tabular-nums; }
+  body.replaying #stage { box-shadow: 0 0 0 2px #4a3d8f inset; }
   .chip.link { cursor: pointer; color: var(--blue); text-decoration: underline; }
   #modal { position: fixed; inset: 0; background: rgba(5,8,14,.78); display: none; z-index: 10; padding: 4vh 4vw; }
   #modal.show { display: block; }
@@ -109,6 +116,7 @@
 <main>
   <section class="card wide">
     <h2>Hivebrain en agents <button class="link" id="open-repo" hidden>repository openen in IDE</button>
+      <button class="link" id="replay-btn">terugkijken</button>
       <span class="legend">
         <span><i style="background:var(--blue)"></i>lezen</span>
         <span><i style="background:var(--amber)"></i>aanpassen</span>
@@ -117,6 +125,14 @@
         <span><i style="background:var(--cyan)"></i>zoeken</span>
       </span>
     </h2>
+    <div id="replaybar" hidden>
+      <button id="rp-play">▶</button>
+      <input type="range" id="rp-slider" min="0" max="0" value="0">
+      <span class="lbl2" id="rp-label"></span>
+      <select id="rp-speed"><option value="2">langzaam</option><option value="6" selected>normaal</option><option value="20">snel</option><option value="60">zeer snel</option></select>
+      <span class="jumps" id="rp-jumps"></span>
+      <button id="rp-live">terug naar live</button>
+    </div>
     <div id="plan" hidden></div>
     <div id="stage"><canvas id="cv"></canvas></div>
   </section>
@@ -153,6 +169,7 @@ const FILE_RANK = { Read: 1, Edit: 2, MultiEdit: 2, NotebookEdit: 2, Write: 3 };
 
 const runs = new Map();
 let selected = null, selectedPhase = null, lastSeq = 0;
+let replayAt = null, replayNow = null, replayQuiet = false, replayEvents = [], replayClone = null, replayLive = null, replayTimer = null, replayAcc = 0;
 const seenEvents = new Set();
 const expanded = new Set();
 
@@ -203,7 +220,7 @@ function ingestState(list) {
 
 /* Verwerkt een vastgelegde gebeurtenis, uit de opgeslagen runs (live=false) of uit de stroom (live=true). */
 function applyEvent(r, ev, live) {
-  if (ev.id != null) { if (seenEvents.has(ev.id)) return; seenEvents.add(ev.id); }
+  if (ev.id != null && !ev.replay) { if (seenEvents.has(ev.id)) return; seenEvents.add(ev.id); (r.raw = r.raw || []).push(ev); }
   const t = ev.type, pl = ev.payload || {};
   const phaseOf = () => r.phases[pl.phase];
   if (t === 'agent.call') {
@@ -249,7 +266,7 @@ function applyEvent(r, ev, live) {
     }
     const gate = pl.gateOutcome && pl.gateOutcome.summary ? ' · ' + first(pl.gateOutcome.summary) : '';
     if (p && pl.gateOutcome) p.gate = pl.gateOutcome;
-    if (live && ['step.waiting_for_approval', 'step.failed', 'step.approved'].includes(t)) refreshArtifacts(r);
+    if (live && !ev.replay && ['step.waiting_for_approval', 'step.failed', 'step.approved'].includes(t)) refreshArtifacts(r);
     const gateFull = pl.gateOutcome && pl.gateOutcome.summary ? pl.gateOutcome.summary : '';
     pushLog(r, { at: ev.at, phase: p ? p.name : null, kind: 'step', stepType: t, appr: pl.approval || null, gateSummary: pl.gateOutcome && pl.gateOutcome.summary || '', full: gateFull.includes('\n') ? gateFull : '', comment: pl.approval && pl.approval.comment || pl.comment || '', text: (p ? p.name + ' ' : '') + t.replace('step.', '') + (pl.attempt ? ' (poging ' + pl.attempt + ')' : '') + gate });
   }
@@ -267,6 +284,7 @@ function pushLog(r, entry) { r.log.push(entry); if (r.log.length > 1500) r.log.s
 
 /* Live-alleen gebeurtenissen: model, tokens per beurt en het begin van een tool-aanroep. */
 function onFlow(m) {
+  if (replayAt != null) return;   // tijdens terugkijken staat de live stroom stil; bij terugkeer laden we alles opnieuw
   if (m.seq <= lastSeq) return;
   lastSeq = m.seq;
   if (!m.runId) return;
@@ -356,10 +374,10 @@ function graphFileSeed(r, pl, force) {
   if (FILE_TOOLS.has(pl.tool) && (pl.input.file_path || pl.input.notebook_path)) ensureFile(pl.phase, pl.input.file_path || pl.input.notebook_path, pl.tool, false);
 }
 function particle(from, to, color, dur = 700) { G.particles.push({ from, to, color, t0: performance.now(), dur }); }
-function graphSend(r, phase) { if (r.id === G.runId) particle('orch', 'phase:' + phase, '#4da3ff', 900); }
-function graphReturn(r, phase) { if (r.id === G.runId) particle('phase:' + phase, 'orch', '#3ddc97', 900); }
+function graphSend(r, phase) { if (!replayQuiet && r.id === G.runId) particle('orch', 'phase:' + phase, '#4da3ff', 900); }
+function graphReturn(r, phase) { if (!replayQuiet && r.id === G.runId) particle('phase:' + phase, 'orch', '#3ddc97', 900); }
 function graphTool(r, d) {
-  if (r.id !== G.runId) return;
+  if (replayQuiet || r.id !== G.runId) return;
   const color = TOOL_COLOR[d.tool] || '#8b93ad';
   let n;
   const path = FILE_TOOLS.has(d.tool) ? d.detail : null;
@@ -376,7 +394,7 @@ function graphTool(r, d) {
   particle('phase:' + d.phase, n.id, color, 600);
 }
 function graphActionDone(r, pl) {
-  if (r.id !== G.runId) return;
+  if (replayQuiet || r.id !== G.runId) return;
   const id = G.pendingNodes.get(pl.toolId); G.pendingNodes.delete(pl.toolId);
   if (!id || !G.byId.has(id)) return;
   const n = G.byId.get(id);
@@ -505,6 +523,87 @@ cv.addEventListener('click', e => {
   renderLog(true); renderRows();
 });
 
+/* ================= terugkijken ================= */
+function cloneRun(r) {
+  const c = { id: r.id, title: r.title, project: r.project, branch: r.branch, status: 'RUNNING', phases: {}, log: [], pending: new Map(),
+    workDir: null, plan: null, raw: r.raw, artifacts: r.artifacts, results: null, gates: null };
+  PHASES.forEach(n => c.phases[n] = newPhase(n));
+  return c;
+}
+function startReplay() {
+  const live = runs.get(selected);
+  if (!live || !(live.raw || []).length) { toast('Nog geen vastgelegde gebeurtenissen om terug te kijken', false); return; }
+  replayLive = live;
+  replayEvents = [...live.raw].sort((a, b) => a.at - b.at);
+  document.body.classList.add('replaying'); $('replaybar').hidden = false; $('replay-btn').hidden = true;
+  const sl = $('rp-slider'); sl.max = replayEvents.length; 
+  buildJumps();
+  replayClone = null; replayAt = 0;
+  seekReplay(replayEvents.length, true);
+}
+function buildJumps() {
+  const box = $('rp-jumps'); box.replaceChildren();
+  const stepPhase = new Map();
+  replayEvents.forEach(e => { if (e.type === 'step.started' && e.payload) stepPhase.set(e.stepId, e.payload.phase); });
+  for (const name of PHASES) {
+    let last = -1;
+    replayEvents.forEach((e, i) => { if (e.stepId && stepPhase.get(e.stepId) === name) last = i; });
+    if (last < 0) continue;
+    const b = document.createElement('button'); b.textContent = name.replace('_', ' '); b.title = 'naar het einde van ' + name;
+    b.onclick = () => { pauseReplay(); seekReplay(last + 1, true); }; box.append(b);
+  }
+}
+function seekReplay(i, rebuild) {
+  i = Math.max(0, Math.min(replayEvents.length, i));
+  const forward = replayClone && !rebuild && i >= replayAt && i - replayAt <= 60;
+  let from = replayAt;
+  if (!forward) {
+    replayClone = cloneRun(replayLive); from = 0;
+    replayQuiet = true;
+  }
+  for (let k = from; k < i; k++) {
+    const e = replayEvents[k];
+    applyEvent(replayClone, { ...e, replay: true }, true);
+    if (forward && e.type === 'agent.action' && e.payload && FILE_TOOLS.has(e.payload.tool)) {   // bij afspelen laten we bestanden oplichten
+      const path = e.payload.input && (e.payload.input.file_path || e.payload.input.notebook_path);
+      if (path) { const n = ensureFile(e.payload.phase, path, e.payload.tool, true); if (n) particle('phase:' + e.payload.phase, n.id, TOOL_COLOR[e.payload.tool] || '#8b93ad', 500); }
+    }
+  }
+  replayAt = i;
+  replayNow = i > 0 ? replayEvents[i - 1].at : replayEvents[0].at;
+  runs.set(selected, replayClone);
+  if (!forward) { graphReset(replayClone); resize(); replayQuiet = false; }
+  logKey = ''; commsKey = ''; resKey = '';
+  $('rp-slider').value = i;
+  const t0 = replayEvents[0].at, el = Math.round((replayNow - t0) / 1000);
+  $('rp-label').textContent = i + ' / ' + replayEvents.length + ' · ' + new Date(replayNow).toLocaleString('nl-NL') + ' · +' + fmtDur(el * 1000);
+  renderLog(true); renderRows(); updateHeader(); renderPlan();
+}
+function playReplay() {
+  if (replayAt >= replayEvents.length) seekReplay(0, true);
+  $('rp-play').textContent = '⏸'; replayAcc = 0;
+  clearInterval(replayTimer);
+  replayTimer = setInterval(() => {
+    replayAcc += Number($('rp-speed').value) / 10;
+    const n = Math.floor(replayAcc); if (n < 1) return; replayAcc -= n;
+    if (replayAt + n >= replayEvents.length) { seekReplay(replayEvents.length, false); pauseReplay(); } else seekReplay(replayAt + n, false);
+  }, 100);
+}
+function pauseReplay() { clearInterval(replayTimer); replayTimer = null; $('rp-play').textContent = '▶'; }
+function stopReplay(nextSelected) {
+  pauseReplay();
+  replayAt = null; replayNow = null; replayQuiet = false; replayClone = null; replayLive = null;
+  document.body.classList.remove('replaying'); $('replaybar').hidden = true; $('replay-btn').hidden = false;
+  const keep = nextSelected || selected;
+  runs.clear(); seenEvents.clear(); commsKey = ''; resKey = '';
+  selected = keep;
+  loadState();
+}
+$('replay-btn').onclick = startReplay;
+$('rp-live').onclick = () => stopReplay();
+$('rp-play').onclick = () => replayTimer ? pauseReplay() : playReplay();
+$('rp-slider').oninput = e => { pauseReplay(); seekReplay(Number(e.target.value), true); };
+
 /* ================= openen in de IDE ================= */
 let toastTimer;
 function toast(text, ok) {
@@ -563,6 +662,8 @@ function textDetail(parts) {
   }
   return box;
 }
+
+const artifactsOf = (r, phase) => (r.artifacts || []).filter(a => a.phase === phase && (replayNow == null || Date.parse(a.createdAt) <= replayNow));
 
 /* ================= artefacten openen ================= */
 async function refreshArtifacts(r) {
@@ -658,7 +759,7 @@ let resKey = '';
 function renderResults(r) {
   const box = $('results');
   if (!r) { box.replaceChildren(); return; }
-  const key = r.id + '|' + PHASES.map(n => { const p = r.phases[n], x = r.results && r.results[n]; return (p.status || '') + (p.gate ? JSON.stringify(p.gate).length : 0) + (x ? x.fileCount + ':' + x.testCount : ''); }).join(',') + '|' + expanded.size + '|' + (r.artifacts || []).length;
+  const key = r.id + '|' + PHASES.map(n => { const p = r.phases[n], x = r.results && r.results[n]; return (p.status || '') + (p.gate ? JSON.stringify(p.gate).length : 0) + (x ? x.fileCount + ':' + x.testCount : ''); }).join(',') + '|' + expanded.size + '|' + (r.artifacts || []).length + '|' + replayNow;
   if (key === resKey) return;
   resKey = key;
   box.replaceChildren();
@@ -668,7 +769,7 @@ function renderResults(r) {
     const sec = document.createElement('div'); sec.className = 'resphase';
     const h = document.createElement('h3'); h.textContent = n.replace('_', ' ') + (p.agent ? ' · ' + p.agent : '') + (p.attempt ? ' · poging ' + p.attempt : ''); sec.append(h);
     const chip = (text, cls) => { const c = document.createElement('span'); c.className = 'chip ' + (cls || ''); c.textContent = text; sec.append(c); };
-    for (const a of (r.artifacts || []).filter(a => a.phase === n)) {
+    for (const a of artifactsOf(r, n)) {
       const c = document.createElement('span'); c.className = 'chip link'; c.textContent = a.name + ' v' + a.version; c.title = 'openen';
       c.onclick = () => openArtifact(a); sec.append(c);
     }
@@ -821,6 +922,7 @@ function renderTabs() {
   }
 }
 function selectRun(id) {
+  if (replayAt != null) { stopReplay(id); return; }
   selected = id; selectedPhase = null; logKey = '';
   graphReset(runs.get(id)); resize(); renderTabs(); renderLog(true); renderRows(); updateHeader(); updateOpenButton(); renderPlan();
 }
@@ -830,12 +932,12 @@ function renderRows() {
   for (const name of PHASES) {
     const p = r.phases[name], t = totalsOf(p), tr = document.createElement('tr');
     tr.className = 'clickable' + (selectedPhase === name ? ' sel' : '');
-    const dur = p.startedAt ? fmtDur((p.finishedAt || Date.now()) - p.startedAt) : '-';
+    const dur = p.startedAt ? fmtDur((p.finishedAt || replayNow || Date.now()) - p.startedAt) : '-';
     [name.replace('_', ' '), p.model ? short(p.model) : '-', null, p.attempt || '-', fmt(t.in), fmt(t.out), fmt(t.cache), money(t.cost), p.actions, dur].forEach((c, i) => {
       const td = document.createElement('td');
       if (i === 2) { const s = document.createElement('span'); s.className = 'pill ' + (p.status || ''); s.textContent = p.status ? p.status.replace('WAITING_FOR_APPROVAL', 'WACHT') : 'open'; td.append(s); }
       else td.textContent = c;
-      if (i === 0) for (const a of (r.artifacts || []).filter(a => a.phase === name)) {
+      if (i === 0) for (const a of artifactsOf(r, name)) {
         const l = document.createElement('span'); l.className = 'open'; l.textContent = ' ' + a.name; l.style.textDecoration = 'underline';
         l.onclick = ev => { ev.stopPropagation(); openArtifact(a); }; td.append(l);
       }
@@ -861,6 +963,7 @@ function connect() {
   es.onopen = () => $('conn').classList.add('on');
   es.onerror = () => $('conn').classList.remove('on');
   es.addEventListener('flow', e => {
+    if (replayAt != null) return;
     const m = JSON.parse(e.data);
     if (m.runId && !runs.has(m.runId)) loadState();   // nieuwe run: titel en project ophalen
     onFlow(m);
