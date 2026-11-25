@@ -102,13 +102,19 @@ class KnowledgeSearchIntegrationTest {
         Team otherTeam = teams.create("ander-" + UUID.randomUUID());
         String marker = "marker" + UUID.randomUUID().toString().replace("-", "");
         add(Scope.TEAM, null, "CODE", "convention", "Teamregel " + marker, "Alleen voor dit team " + marker);
-        add(Scope.ORGANIZATION, null, "CODE", "convention", "Organisatieregel " + marker, "Voor iedereen " + marker);
+        KnowledgeItem organizationWide = add(Scope.ORGANIZATION, null, "CODE", "convention",
+                "Organisatieregel " + marker, "Voor iedereen " + marker);
 
-        List<SearchHit> own = knowledge.search(team.id(), null, marker, null, null, 10);
-        List<SearchHit> foreign = knowledge.search(otherTeam.id(), null, marker, null, null, 10);
+        try {
+            List<SearchHit> own = knowledge.search(team.id(), null, marker, null, null, 10);
+            List<SearchHit> foreign = knowledge.search(otherTeam.id(), null, marker, null, null, 10);
 
-        assertThat(own).extracting(h -> h.item().scope()).containsExactlyInAnyOrder(Scope.TEAM, Scope.ORGANIZATION);
-        assertThat(foreign).extracting(h -> h.item().scope()).containsExactly(Scope.ORGANIZATION);
+            assertThat(own).extracting(h -> h.item().scope()).containsExactlyInAnyOrder(Scope.TEAM, Scope.ORGANIZATION);
+            assertThat(foreign).extracting(h -> h.item().scope()).containsExactly(Scope.ORGANIZATION);
+        } finally {
+            // Organisatiekennis is zichtbaar voor elk team; laat hem niet achter voor andere tests.
+            knowledge.delete(organizationWide.id());
+        }
     }
 
     @Test
