@@ -76,7 +76,10 @@ public class HivebrainTools {
                                 "path", "string", PATH_HELP,
                                 "title", "string", "Korte titel van de feature",
                                 "description", "string", "Uitleg of eisen van de feature",
-                                "execute", "boolean", "Direct de eerste fase starten (standaard true)"),
+                                "execute", "boolean", "Direct de eerste fase starten (standaard true)",
+                                "repositories", "string", "Raakt de feature meer repositories van het project, geef dan hier "
+                                        + "de namen van de andere, komma-gescheiden. Het is dan één run: elke fase draait in "
+                                        + "alle repositories waar hij bij hoort, met één goedkeuring per fase."),
                         this::startFeature),
                 new McpTool("status",
                         "Toon waar het werk staat: met runId één run, met project alle lopende runs van dat project "
@@ -214,7 +217,27 @@ public class HivebrainTools {
         String title = required(args, "title");
         Run run = runs.start(match.project().id(), title, optional(args, "description"));
         RepositoryKind kind = RepositoryKind.detect(match.root());
-        if (kind == RepositoryKind.FRONTEND) {
+        List<String> others = new java.util.ArrayList<>();
+        String extra = optional(args, "repositories");
+        if (extra != null) {
+            for (String name : extra.split(",")) {
+                String n = name.trim();
+                if (n.isEmpty() || n.equals(match.repository()) || others.contains(n)) {
+                    continue;
+                }
+                if (match.project().repositories().stream().noneMatch(r -> r.name().equals(n))) {
+                    throw new IllegalArgumentException("Onbekende repository voor dit project: " + n + ". Bekend: "
+                            + match.project().repositories().stream().map(Project.RepositoryRef::name).toList());
+                }
+                others.add(n);
+            }
+        }
+        if (!others.isEmpty()) {
+            List<String> all = new java.util.ArrayList<>();
+            all.add(match.repository());
+            all.addAll(others);
+            runs.setPlan(run.id(), Plan.forRepositories(all).toJson(mapper));
+        } else if (kind == RepositoryKind.FRONTEND) {
             runs.setPlan(run.id(), Plan.forKind(kind).toJson(mapper));   // een frontend heeft een eigen, kortere pipeline
         }
         StringBuilder sb = new StringBuilder("Run gestart voor project ").append(match.project().name())

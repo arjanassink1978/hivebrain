@@ -12,14 +12,14 @@ import java.util.List;
  * @param maxBudgetUsd     kostenplafond per agent-aanroep; leeg = geen plafond
  * @param agentTimeoutMinutes tijdslimiet per agent-aanroep
  * @param buildTimeoutMinutes tijdslimiet per Maven-aanroep
- * @param pushOnApprove    push de runbranch naar de remote zodra een stap is goedgekeurd (standaard uit: een push
+ * @param pushAfterPhase    push de runbranch naar de remote zodra een stap is goedgekeurd (standaard uit: een push
  *                         is zichtbaar voor anderen)
  * @param parallelPlanning laat Hivebrain na het ontwerp een parallel uitvoeringsplan voorstellen (standaard aan)
  * @param models           welke modellen Hivebrain kan kiezen
  */
 @ConfigurationProperties("hivebrain.workflow")
 public record WorkflowProperties(String executable, String model, Double maxBudgetUsd, Integer agentTimeoutMinutes,
-                                 Integer buildTimeoutMinutes, Boolean pushOnApprove, Boolean parallelPlanning,
+                                 Integer buildTimeoutMinutes, Boolean pushAfterPhase, Boolean parallelPlanning,
                                  Models models) {
 
     /**
@@ -59,7 +59,7 @@ public record WorkflowProperties(String executable, String model, Double maxBudg
         model = blank(model) ? null : model;
         agentTimeoutMinutes = agentTimeoutMinutes == null ? 30 : agentTimeoutMinutes;
         buildTimeoutMinutes = buildTimeoutMinutes == null ? 20 : buildTimeoutMinutes;
-        pushOnApprove = pushOnApprove != null && pushOnApprove;
+        pushAfterPhase = pushAfterPhase == null || pushAfterPhase;
         parallelPlanning = parallelPlanning == null || parallelPlanning;
         models = models == null ? new Models(null, null, null, null) : models;
     }

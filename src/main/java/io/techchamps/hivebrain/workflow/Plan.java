@@ -15,8 +15,25 @@ import java.util.List;
  * @param stages    fasen per stap; fasen in dezelfde stap draaien tegelijk
  * @param reason    waarom dit plan is voorgesteld
  * @param confirmed of een teamlid het plan heeft bevestigd
+ * @param repositories de repositories waarin deze run werkt (de eerste is de hoofdrepository); leeg is een gewone run
+ *                     in de repository waarin hij is gestart
  */
-public record Plan(List<List<Phase>> stages, String reason, boolean confirmed) {
+public record Plan(List<List<Phase>> stages, String reason, boolean confirmed, List<String> repositories) {
+
+    public Plan {
+        repositories = repositories == null ? List.of() : List.copyOf(repositories);
+    }
+
+    public Plan(List<List<Phase>> stages, String reason, boolean confirmed) {
+        this(stages, reason, confirmed, List.of());
+    }
+
+    /** Eén run over meerdere repositories: alle fasen, elke fase draait in de repositories waar hij bij hoort. */
+    public static Plan forRepositories(List<String> repositories) {
+        return new Plan(Phase.pipeline().stream().map(List::of).toList(),
+                "Eén run over " + String.join(", ", repositories) + ": elke fase draait in de repositories waar hij bij hoort",
+                true, repositories);
+    }
 
     /** De standaard: alle fasen na elkaar. Er valt niets te bevestigen. */
     public static Plan sequential(String reason) {
@@ -58,7 +75,7 @@ public record Plan(List<List<Phase>> stages, String reason, boolean confirmed) {
     }
 
     public Plan confirm() {
-        return new Plan(stages, reason, true);
+        return new Plan(stages, reason, true, repositories);
     }
 
     public boolean parallel() {
@@ -73,6 +90,10 @@ public record Plan(List<List<Phase>> stages, String reason, boolean confirmed) {
 
     public ObjectNode toJson(ObjectMapper mapper) {
         ObjectNode node = mapper.createObjectNode().put("reason", reason).put("confirmed", confirmed);
+        if (!repositories.isEmpty()) {
+            ArrayNode repos = node.putArray("repositories");
+            repositories.forEach(repos::add);
+        }
         ArrayNode all = node.putArray("stages");
         stages.forEach(stage -> {
             ArrayNode names = all.addArray();
@@ -91,6 +112,8 @@ public record Plan(List<List<Phase>> stages, String reason, boolean confirmed) {
             stage.forEach(name -> Phase.parse(name.asText()).ifPresent(phases::add));
             stages.add(List.copyOf(phases));
         }
-        return new Plan(List.copyOf(stages), node.path("reason").asText(""), node.path("confirmed").asBoolean(false));
+        List<String> repositories = new ArrayList<>();
+        node.path("repositories").forEach(n -> repositories.add(n.asText()));
+        return new Plan(List.copyOf(stages), node.path("reason").asText(""), node.path("confirmed").asBoolean(false), repositories);
     }
 }

@@ -2,7 +2,6 @@ package io.techchamps.hivebrain.workflow;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.techchamps.hivebrain.git.GitRepo;
 import io.techchamps.hivebrain.project.LocalRepositories;
 import io.techchamps.hivebrain.project.Project;
 import io.techchamps.hivebrain.project.ProjectService;
@@ -13,8 +12,6 @@ import io.techchamps.hivebrain.run.RunModels.StepStatus;
 import io.techchamps.hivebrain.run.RunService;
 import org.springframework.stereotype.Service;
 
-import java.nio.file.Path;
-import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 
@@ -79,14 +76,11 @@ public class WorkflowService {
         return chosen;
     }
 
-    /** Keurt een stap goed. Na de laatste fase wordt de run voltooid; optioneel wordt de branch gepusht. */
+    /** Keurt een stap goed. Na de laatste fase wordt de run voltooid. */
     public Step approve(UUID stepId, String comment) {
         Step step = requireWaiting(stepId);
         Step approved = runs.updateStep(stepId, StepStatus.APPROVED, null, decision(true, comment), null);
         learning.afterStep(approved, StepStatus.APPROVED);
-        if (properties.pushOnApprove()) {
-            push(runs.getRun(step.runId()), approved);
-        }
         if (step.phase().equals(Phase.DESIGN.name()) && properties.parallelPlanning() && runs.plan(step.runId()) == null) {
             planner.propose(step.runId());   // een voorstel; parallel gaat pas door na confirm_plan
         }
@@ -140,18 +134,5 @@ public class WorkflowService {
             node.put("comment", comment);
         }
         return node;
-    }
-
-    private void push(Run run, Step step) {
-        if (step.commits() == null) {
-            return;
-        }
-        Project project = projects.get(run.projectId());
-        for (Iterator<String> names = step.commits().fieldNames(); names.hasNext(); ) {
-            String name = names.next();
-            localRepositories.statusFor(project).stream()
-                    .filter(r -> r.name().equals(name) && r.available()).findFirst()
-                    .ifPresent(r -> new GitRepo(Path.of(r.localPath())).push(run.branch()));
-        }
     }
 }

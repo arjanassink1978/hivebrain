@@ -62,8 +62,9 @@ Ga in de kloon van de repository staan, start Claude Code en praat gewoon:
 de volgende fase"*. De run staat in het brein; de code haalt hij op via de branch (zie hieronder).
 
 **Wat Hivebrain op jouw machine doet:** de runbranch uitchecken (weigert bij niet-gecommitte wijzigingen), `claude -p`
-aanroepen om in de kloon te werken, Maven/JaCoCo/PIT draaien en per fase committen. Er wordt **niets gepusht** tenzij
-je `hivebrain.workflow.push-on-approve=true` zet; push zelf wanneer je de branch wilt delen. Pas het model of de kosten
+aanroepen om in de kloon te werken, Maven/JaCoCo/PIT draaien en per fase committen. Na elke fase wordt de runbranch
+naar de remote gepusht (zet `hivebrain.workflow.push-after-phase=false` om dat uit te zetten), zodat een collega de run kan
+voortzetten. Pas het model of de kosten
 aan met `hivebrain.workflow.model` en `hivebrain.workflow.max-budget-usd`.
 
 **Als er iets misgaat**
@@ -179,7 +180,7 @@ Hoe een run loopt:
 - PIT en JaCoCo hoeven niet in de pom van de repository te staan: Hivebrain draait ze met een tijdelijke pomkopie.
 
 Instellingen (`hivebrain.workflow.*`): `executable` (standaard `claude`), `model`, `max-budget-usd` per agent-aanroep,
-`agent-timeout-minutes`, `build-timeout-minutes`, `push-on-approve` (standaard uit: een push is zichtbaar voor anderen).
+`agent-timeout-minutes`, `build-timeout-minutes`, `push-after-phase` (standaard aan: een collega kan de run alleen voortzetten als de branch op de remote staat).
 
 ## Status: fase 1 (fundament)
 
@@ -292,7 +293,9 @@ of UI kan er later weer bovenop.
   invoer wordt geweigerd. Artefacten zijn niet geembed en mogen tot 1 miljoen tekens zijn.
 - Boven de exact-drempel is het vectorzoeken een benadering (zie hierboven).
 - Nog niet getest met een echt taalmodel: de tests gebruiken een nep-agent. Een echte run met `claude` kost tokens.
-- Een agent werkt in één repository per stap (bij meerdere repositories geef je `repository` mee).
+- Een run kan over meerdere repositories lopen (`start_feature` met `repositories`): één ontwerp, één goedkeuring per fase,
+  en elke fase draait in de repositories waar hij bij hoort. Alle repositories gebruiken dezelfde branchnaam. De andere
+  repositories staan in `hivebrain.repositories.<naam>` of naast de repository waarin je werkt.
 - De API-flow-agent schrijft de tests, maar het opstarten van een testomgeving (docker-compose, dynamische poorten) en
   de taakqueue volgen later; de gate draait nu gewoon `mvn test`.
 - Een stap die op de achtergrond draait gaat verloren als de installatie stopt; laat hem dan los met `abandon`.

@@ -18,13 +18,12 @@ Hive Flow (live agents, tokens en kosten): http://127.0.0.1:8080/flow
 
 1. Nieuwe feature: roep `start_feature` aan met een korte titel en de eisen van de gebruiker. De eerste fase (ontwerp)
    draait op de achtergrond.
-   Raakt de feature meerdere repositories van het project (bijvoorbeeld een uitlogknop: backend en frontend), dan
-   splits je hem zelf: roep `list_projects` aan, zoek de andere repository als map naast deze (zelfde bovenliggende
-   map, naam van de repository; controleer met `git remote get-url origin`), en start per repository een eigen run met
-   `start_feature` en het deel van de eisen dat daar hoort. Start de backend eerst en neem het contract (endpoint,
-   statuscodes, headers) letterlijk op in de eisen voor de frontend, want een run ziet maar één repository.
-   Vraag de gebruiker niet om per repository een prompt. Vind je een map niet, zeg dat dan en ga door met de rest.
-   Elke run heeft een eigen `runId` en eigen goedkeuringen; houd ze apart bij en meld welke run waar op wacht.
+   Raakt de feature meer repositories van het project (bijvoorbeeld een uitlogknop: backend en frontend), start dan
+   één run: geef bij `start_feature` in `repositories` de namen van de andere repositories (komma-gescheiden, zie
+   `list_projects`); de repository waarin je werkt is de hoofdrepository. Elke fase draait dan in alle repositories
+   waar hij bij hoort, met één goedkeuring per fase en een gezamenlijk ontwerp dat het contract tussen de repositories
+   vastlegt. Kies de repositories uit wat de gebruiker vraagt; weet je het niet, vraag het. Start nooit een aparte run
+   per repository voor dezelfde feature.
 2. Wacht niet op de gebruiker: direct na `start_feature`, `execute_next` of `approve` met een volgende fase draai je
    `bin/hivebrain-wait <runId>` (absoluut pad in deze repository) als **achtergrondcommando** (`run_in_background`).
    Het eindigt zodra de fase klaar is en je wordt dan automatisch teruggeroepen. Poll niet zelf met `status`.

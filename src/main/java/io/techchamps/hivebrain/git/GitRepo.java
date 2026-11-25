@@ -69,6 +69,11 @@ public class GitRepo {
         return head();
     }
 
+    /** Of deze kloon een remote heeft om naartoe te pushen. */
+    public boolean hasRemote() {
+        return !git("remote").isBlank();
+    }
+
     public void push(String branch) {
         git("push", "--set-upstream", "origin", branch);
     }

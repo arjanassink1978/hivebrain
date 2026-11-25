@@ -88,11 +88,29 @@ public class PhaseExecutor {
     }
 
     /** Alles wat een uitvoering nodig heeft, vastgelegd op het moment dat de stap is geclaimd. */
-    private record Job(Step step, Run run, Project project, String repository, Path dir, Path home, Step previous) {
+    private record Job(Step step, Run run, Project project, String repository, Path dir, Path home, Step previous,
+                       List<Target> targets) {
+        Job(Step step, Run run, Project project, String repository, Path dir, Path home, Step previous) {
+            this(step, run, project, repository, dir, home, previous, List.of(new Target(repository, dir)));
+        }
+
         /** Dezelfde taak in een andere werkmap (een eigen worktree voor een parallelle fase). */
         Job withDir(Path other) {
-            return new Job(step, run, project, repository, other, home, previous);
+            return new Job(step, run, project, repository, other, home, previous, targets);
         }
+
+        /** Dezelfde taak in een van de repositories van de run. */
+        Job withTarget(Target target) {
+            return new Job(step, run, project, target.name(), target.dir(), target.dir(), previous, targets);
+        }
+
+        boolean multiRepository() {
+            return targets.size() > 1;
+        }
+    }
+
+    /** Een repository waarin een run werkt, met de map op deze machine. */
+    private record Target(String name, Path dir) {
     }
 
     /** Claimt de volgende stap en voert hem op de achtergrond uit. Geeft de lopende stap meteen terug. */
@@ -158,14 +176,57 @@ public class PhaseExecutor {
             repoName = repo.name();
             dir = Path.of(repo.localPath());
         }
-        new GitRepo(dir).checkoutOrCreate(run.branch());
+        List<Target> targets = resolveTargets(Plan.fromJson(runs.plan(runId)), project, repoName, dir);
+        targets.forEach(t -> new GitRepo(t.dir()).checkoutOrCreate(run.branch()));
         boolean concurrent = actions.size() > 1;   // naast deze fase staat een andere fase van het plan open
         List<Job> jobs = new ArrayList<>();
         for (NextAction action : startable) {
             Step step = runs.startStep(runId, action.phase().name(), action.phase().agent(), concurrent);
-            jobs.add(new Job(step, run, project, repoName, dir, dir, action.previous()));
+            jobs.add(new Job(step, run, project, repoName, dir, dir, action.previous(), targets));
         }
         return jobs;
+    }
+
+    /**
+     * De repositories waarin deze run werkt. Een gewone run werkt in de repository waarin hij is gestart; een run over
+     * meerdere repositories (zie het plan) ook in de andere. Die staan in de geconfigureerde map, of naast de repository
+     * waarin je werkt.
+     */
+    private List<Target> resolveTargets(Plan plan, Project project, String repoName, Path dir) {
+        if (plan == null || plan.repositories().size() < 2) {
+            return List.of(new Target(repoName, dir));
+        }
+        List<LocalRepositories.Status> local = localRepositories.statusFor(project);
+        List<Target> targets = new ArrayList<>();
+        for (String name : plan.repositories()) {
+            if (name.equals(repoName)) {
+                targets.add(new Target(name, dir));
+                continue;
+            }
+            Path found = local.stream().filter(r -> r.name().equals(name) && r.available())
+                    .map(r -> Path.of(r.localPath())).findFirst().orElse(null);
+            if (found == null && dir.getParent() != null && java.nio.file.Files.exists(dir.getParent().resolve(name).resolve(".git"))) {
+                found = dir.getParent().resolve(name);
+            }
+            if (found == null) {
+                throw new IllegalStateException("Repository " + name + " is hier niet beschikbaar: geen map "
+                        + "ingesteld (hivebrain.repositories." + name + ") en niet naast " + dir);
+            }
+            targets.add(new Target(name, found));
+        }
+        return List.copyOf(targets);
+    }
+
+    /** De repositories waarin een fase draait: het ontwerp in de hoofdrepository, de rest overal waar de fase bij hoort. */
+    private List<Target> applicable(Phase phase, Job job) {
+        if (!job.multiRepository()) {
+            return List.of(new Target(job.repository(), job.dir()));
+        }
+        if (phase == Phase.DESIGN) {
+            return List.of(job.targets().getFirst());
+        }
+        return job.targets().stream()
+                .filter(t -> RepositoryKind.detect(t.dir()).pipeline().contains(phase)).toList();
     }
 
     private LocalRepositories.Status pickRepository(Project project, String name) {
@@ -190,13 +251,20 @@ public class PhaseExecutor {
     private void perform(Job job) {
         Phase phase = Phase.parse(job.step().phase()).orElseThrow();
         try {
-            String base = new GitRepo(job.dir()).head();
-            Outcome outcome = work(phase, job);
+            List<Target> targets = applicable(phase, job);
+            java.util.Map<String, String> bases = new java.util.HashMap<>();
+            targets.forEach(t -> bases.put(t.name(), new GitRepo(t.dir()).head()));
+            Outcome outcome = workAll(phase, job, targets);
             ObjectNode commits = mapper.createObjectNode();
             if (phase != Phase.DESIGN) {
-                commits.put(job.repository(), new GitRepo(job.dir()).commitAll(
-                        "hivebrain: " + phase + " (poging " + job.step().attempt() + ") voor " + job.run().title()));
-                reportResult(phase, job, job.dir(), base);
+                for (Target t : targets) {
+                    commits.put(t.name(), new GitRepo(t.dir()).commitAll(
+                            "hivebrain: " + phase + " (poging " + job.step().attempt() + ") voor " + job.run().title()));
+                    reportResult(phase, job.withTarget(t), t.dir(), bases.get(t.name()));
+                }
+                if (outcome.passed()) {
+                    push(job, targets);
+                }
             }
             outcome.details().put("passed", outcome.passed()).put("summary", outcome.summary());
             Step done = runs.updateStep(job.step().id(),
@@ -333,6 +401,61 @@ public class PhaseExecutor {
         static Outcome of(boolean passed, String summary, ObjectNode details) {
             return new Outcome(passed, summary, details);
         }
+    }
+
+    /**
+     * Pusht de runbranch van elke repository naar de remote, zodat een collega de run vanaf een andere machine kan
+     * voortzetten. Een mislukte push stopt de fase niet, maar komt wel als gebeurtenis in de run.
+     */
+    private void push(Job job, List<Target> targets) {
+        if (!properties.pushAfterPhase()) {
+            return;
+        }
+        for (Target t : targets) {
+            GitRepo git = new GitRepo(t.dir());
+            ObjectNode payload = mapper.createObjectNode().put("repository", t.name()).put("branch", job.run().branch());
+            try {
+                if (!git.hasRemote()) {
+                    continue;
+                }
+                git.push(job.run().branch());
+                runs.addEvent(job.run().id(), job.step().id(), "git.pushed", payload, 0, 0, java.math.BigDecimal.ZERO);
+            } catch (RuntimeException e) {
+                log.warn("Push van {} voor run {} mislukte", t.name(), job.run().id(), e);
+                payload.put("error", String.valueOf(e.getMessage()));
+                runs.addEvent(job.run().id(), job.step().id(), "git.push_failed", payload, 0, 0, java.math.BigDecimal.ZERO);
+            }
+        }
+    }
+
+    /** Voert de fase uit in elke repository waar hij bij hoort; hij slaagt als dat overal lukt. */
+    private Outcome workAll(Phase phase, Job job, List<Target> targets) {
+        if (targets.isEmpty()) {
+            return Outcome.of(true, "Niet van toepassing: geen van de repositories heeft deze fase", mapper.createObjectNode());
+        }
+        if (targets.size() == 1) {
+            return work(phase, job.withTarget(targets.getFirst()));
+        }
+        ObjectNode details = mapper.createObjectNode();
+        ObjectNode perRepository = mapper.createObjectNode();
+        StringBuilder summary = new StringBuilder();
+        boolean passed = true;
+        boolean first = true;
+        for (Target t : targets) {
+            Outcome o = work(phase, job.withTarget(t));
+            if (first) {
+                details.setAll(o.details());
+                first = false;
+            }
+            perRepository.set(t.name(), o.details().deepCopy().put("passed", o.passed()).put("summary", o.summary()));
+            summary.append('[').append(t.name()).append("] ").append(o.summary()).append('\n');
+            if (!o.passed()) {
+                passed = false;
+                break;
+            }
+        }
+        details.set("repositories", perRepository);
+        return Outcome.of(passed, summary.toString().strip(), details);
     }
 
     private Outcome work(Phase phase, Job job) {
@@ -631,8 +754,22 @@ public class PhaseExecutor {
             sb.append("\n").append(job.run().description());
         }
         sb.append("\nBranch: ").append(job.run().branch());
+        if (job.multiRepository()) {
+            sb.append("\n\nDeze feature loopt over meerdere repositories van het project:");
+            job.targets().forEach(t -> sb.append("\n- ").append(t.name()).append(" (")
+                    .append(RepositoryKind.detect(t.dir()).name().toLowerCase()).append("): ").append(t.dir()));
+            if (phase != Phase.DESIGN) {
+                sb.append("\nJe werkt nu in repository ").append(job.repository())
+                        .append(". Doe alleen de wijzigingen die daar horen; de andere repositories krijgen hun eigen stap, ")
+                        .append("volgens het ontwerp en het afgesproken contract.");
+            }
+        }
         switch (phase) {
-            case DESIGN -> sb.append("\n\nWerk het functioneel ontwerp uit en geef het als markdown terug.");
+            case DESIGN -> sb.append(job.multiRepository()
+                    ? "\n\nWerk het functioneel ontwerp uit en geef het als markdown terug. Beschrijf per repository wat er "
+                    + "verandert en leg het contract tussen de repositories vast (endpoint, methode, headers, statuscodes, "
+                    + "foutgedrag), zodat elke kant er zonder de andere op kan bouwen."
+                    : "\n\nWerk het functioneel ontwerp uit en geef het als markdown terug.");
             case CODE -> {
                 sb.append("\n\nImplementeer de feature.");
                 designArtifact(job).ifPresent(d -> sb.append("\n\n# Goedgekeurd ontwerp\n").append(d));
