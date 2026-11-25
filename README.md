@@ -20,7 +20,7 @@ systeem opbouwt.
 Een feature (een run) kan door één teamlid van begin tot eind worden gedaan, maar ook door meerdere achter elkaar:
 Anna doet het ontwerp, Bob de code, Chris de tests. De overdracht loopt via het brein en via git:
 
-- **De run staat in het brein.** Wie de run opvraagt (`GET /api/work`) ziet welke stap open staat en kan de volgende
+- **De run staat in het brein.** Wie de status opvraagt (`status`) ziet welke stap open staat en kan de volgende
   fase oppakken zodra de vorige is goedgekeurd.
 - **Eén open stap per run.** Wie een fase start, heeft hem. Een tweede teamlid kan niet tegelijk dezelfde of een andere
   fase starten; de volgende fase begint pas na afronding (en goedkeuring) van de vorige.
@@ -36,7 +36,7 @@ Anna doet het ontwerp, Bob de code, Chris de tests. De overdracht loopt via het 
 
 ## Praten met de orchestrator vanuit je repository (MCP)
 
-Je hoeft geen API aan te roepen. Hivebrain is een MCP-server (`http://127.0.0.1:8080/mcp`); Claude Code en GitHub
+Hivebrain is een MCP-server (`http://127.0.0.1:8080/mcp`); Claude Code en GitHub
 Copilot (VS Code, JetBrains) roepen de tools aan terwijl jij gewoon in je repository praat:
 
 > "Bouw een feature: gratis verzending vanaf 50 euro" → de orchestrator maakt een run met een branch, laat de designer
@@ -76,13 +76,13 @@ Fasen en agents (skills staan als markdown in `src/main/resources/skills`):
 
 Hoe een run loopt:
 
-- `GET /api/runs/{id}/next` zegt wat er moet gebeuren (START, BUSY, AWAIT_APPROVAL, RETRY, ESCALATE, COMPLETE). De
+- `status` zegt per run wat er moet gebeuren (START, BUSY, AWAIT_APPROVAL, RETRY, ESCALATE, COMPLETE). De
   toestand volgt uit de stappen in het brein, dus elke installatie beslist hetzelfde.
-- `POST /api/runs/{id}/execute` claimt de volgende fase en draait hem op de achtergrond op jouw machine: branch
+- `execute_next` (of `start_feature` voor de eerste fase) claimt de volgende fase en draait hem op de achtergrond op jouw machine: branch
   uitchecken, agent aanroepen, gate controleren, committen. De stap eindigt in WAITING_FOR_APPROVAL of FAILED.
-- Een teamlid keurt goed (`/api/steps/{id}/approve`) of af (`/reject`); een opmerking gaat als feedback mee naar de
+- Een teamlid keurt goed (`approve`) of af (`reject`); een opmerking gaat als feedback mee naar de
   volgende poging. Na het maximum aantal pogingen (standaard 3) escaleert de run naar een teamlid. Een stap die blijft
-  hangen (bijvoorbeeld laptop dichtgeklapt) laat je los met `/abandon`.
+  hangen (bijvoorbeeld laptop dichtgeklapt) laat je los met `abandon`.
 - De mutation-agent draait in een lus: PIT meten, overlevende mutanten aan de agent geven, opnieuw meten, maximaal
   `maxAttempts` iteraties.
 - Een agent draait met de Claude Code CLI (`claude -p`) achter de interface `AgentRuntime`; een ander of lokaal model past
@@ -117,7 +117,7 @@ Vereist Java 21+, Maven en Docker.
 
 ```bash
 docker compose up -d --wait   # Postgres met pgvector op localhost:5433
-mvn spring-boot:run           # API op http://localhost:8080
+mvn spring-boot:run           # MCP-server op http://localhost:8080/mcp
 mvn test                      # unit- en integratietests (Testcontainers, Docker nodig)
 ```
 
@@ -140,12 +140,11 @@ hivebrain:
     webshop-web: /Users/anna/code/webshop-web
 ```
 
-`GET /api/projects/{id}/local-repositories` laat zien welke repositories van een project op jouw machine beschikbaar zijn.
+Via MCP hoeft dit pad niet in te stellen: de map waarin je werkt wordt herkend aan de git-remote.
 
 **Het centrale brein opzetten:** zie `deploy/central-brain/` (compose met een verplicht wachtwoord, standaard alleen op
 localhost). Maak backups met `pg_dump`; het brein is de enige plek waar de opgebouwde kennis staat.
 
-API-beschrijving: http://localhost:8080/swagger-ui.html (OpenAPI op `/v3/api-docs`).
 CI draait `mvn verify` bij elke push (`.github/workflows/ci.yml`).
 
 ## Configuratie
@@ -161,30 +160,21 @@ CI draait `mvn verify` bij elke push (`.github/workflows/ci.yml`).
 | `hivebrain.search.exact-threshold` | | `2000`; tot dit aantal gefilterde items zoekt het vectorzoeken exact |
 | `hivebrain.embedding.*` | | model, cachemap, of lokale bestanden voor gebruik zonder internet |
 
-## API (fase 1)
+## Tools (MCP)
 
-| Methode | Pad | Doel |
-|---|---|---|
-| POST, GET | `/api/projects`, `/api/projects/{id}` | Projecten aanmaken, opsommen en opvragen |
-| GET | `/api/projects/{id}/local-repositories` | Welke repositories van het project hier beschikbaar zijn |
-| POST, GET | `/api/projects/{projectId}/runs` | Run starten; runs van een project (nieuwste eerst, `status`, `limit`) |
-| GET | `/api/runs` | Runs over alle projecten (`projectId`, `status`, `createdBy`, `limit`) |
-| GET | `/api/work` | Openstaand werk: lopende runs met hun open stap |
-| GET | `/api/runs/{runId}` | Run met stappen, events en totalen |
-| POST | `/api/runs/{runId}/steps` | Stap starten (fase en agent); 409 als er al een open stap is |
-| PATCH | `/api/steps/{stepId}` | Status, gate-uitkomst, goedkeuring en commits bijwerken; een afgeronde stap is vast |
-| POST | `/api/runs/{runId}/events` | Event loggen (type, payload, tokens, kosten) |
-| POST | `/api/runs/{runId}/finish` | Run afsluiten (voltooien kan pas zonder open stap) |
-| POST, GET | `/api/runs/{runId}/artifacts` | Artefact bewaren (nieuwe versie per naam); overzicht zonder inhoud |
-| GET | `/api/artifacts/{id}` | Artefact met inhoud |
-| GET | `/api/runs/{runId}/next` | Wat er als volgende met de run moet gebeuren |
-| POST | `/api/runs/{runId}/execute` | Volgende fase starten op deze machine (body optioneel: `repository`); 202 |
-| POST | `/api/steps/{stepId}/approve`, `/reject`, `/abandon` | Goedkeuren, afkeuren (met opmerking) of een vastgelopen stap loslaten |
-| POST, GET | `/api/knowledge` | Kennis toevoegen; kennis voor een project opsommen |
-| GET | `/api/knowledge/search?projectId=&q=&phase=&type=&limit=` | Hybride zoeken |
-| GET, DELETE | `/api/knowledge/{id}` | Kennisitem opvragen of verwijderen |
-| PATCH | `/api/knowledge/{id}/status` | Status zetten: candidate, active of archived |
-| POST | `/api/knowledge/{id}/usage` | Terugkoppeling: hielp dit item? |
+Er is bewust geen REST-API: alles loopt via de MCP-server op `/mcp`. De services eronder zijn gewoon Java, dus een API
+of UI kan er later weer bovenop.
+
+| Tool | Doel |
+|---|---|
+| `start_feature` | Run met branch aanmaken en de eerste fase starten (`execute: false` om alleen aan te maken) |
+| `status` | Waar het werk staat: met `runId` één run, met `path` alle lopende runs van het project |
+| `execute_next` | Volgende fase uitvoeren in de repository waarin je werkt |
+| `approve`, `reject`, `abandon` | Besluit over de wachtende fase (reject met reden), of een vastgelopen fase loslaten |
+| `abort_run` | Een run afbreken |
+| `show_artifact` | Artefact van een run tonen (`ontwerp`, `mutation-rapport`), of een overzicht |
+| `search_knowledge`, `add_knowledge`, `set_knowledge_status` | Kennis zoeken, vastleggen en activeren of archiveren |
+| `list_projects`, `create_project` | Projecten en hun repositories |
 
 ## Ontwerpkeuzes
 

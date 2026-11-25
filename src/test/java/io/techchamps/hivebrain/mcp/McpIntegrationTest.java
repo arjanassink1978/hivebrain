@@ -75,7 +75,8 @@ class McpIntegrationTest {
 
         JsonNode tools = rpc("tools/list", "{}").get("result").get("tools");
         assertThat(tools).extracting(t -> t.get("name").asText()).contains("start_feature", "status", "execute_next",
-                "approve", "reject", "abandon", "show_artifact", "search_knowledge", "add_knowledge", "create_project");
+                "approve", "reject", "abandon", "show_artifact", "search_knowledge", "add_knowledge", "create_project",
+                "set_knowledge_status", "abort_run");
         assertThat(tools).allSatisfy(t -> assertThat(t.get("inputSchema").get("type").asText()).isEqualTo("object"));
 
         assertThat(rpc("onzin", "{}").get("error").get("code").asInt()).isEqualTo(-32601);
@@ -126,6 +127,10 @@ class McpIntegrationTest {
         assertThat(again.error()).isTrue();
         assertThat(again.text()).contains("geen fase die op goedkeuring wacht");
 
+        // Een run kan worden afgebroken.
+        String other = line(call("start_feature", args("path", repo.toString(), "title", "Tweede", "execute", "false")).text(), "runId: ");
+        assertThat(call("abort_run", args("runId", other)).text()).contains("afgebroken");
+
         // De code-fase vanuit de kloon starten.
         assertThat(call("execute_next", args("runId", runId, "path", repo.toString())).text()).contains("Fase CODE");
         // De stap draait op de achtergrond (hier faalt hij snel: de kloon heeft geen pom); wacht tot hij klaar is
@@ -145,6 +150,12 @@ class McpIntegrationTest {
 
         assertThat(call("search_knowledge", args("path", repo.toString(), "query", "excepties problem details")).text())
                 .contains("Foutafhandeling");
+        var found = java.util.regex.Pattern.compile("\\(id ([0-9a-f-]{36})\\)")
+                .matcher(call("search_knowledge", args("path", repo.toString(), "query", "excepties")).text());
+        assertThat(found.find()).isTrue();
+        String knowledgeId = found.group(1);
+        assertThat(call("set_knowledge_status", args("id", knowledgeId, "status", "active")).text()).contains("active");
+        assertThat(call("set_knowledge_status", args("id", knowledgeId, "status", "onzin")).error()).isTrue();
         assertThat(call("list_projects", "{}").text()).contains("orders", "orders-api");
         assertThat(call("approve", args("runId", "geen-uuid")).text()).contains("Geen geldig id");
         assertThat(call("nonexistent", "{}").error()).isTrue();

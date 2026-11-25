@@ -135,6 +135,18 @@ public class HivebrainTools {
                                 "phase", "string", "Fase waar het bij hoort (optioneel)",
                                 "global", "boolean", "Voor alle projecten in plaats van alleen dit project (standaard false)"),
                         this::addKnowledge),
+                new McpTool("set_knowledge_status",
+                        "Zet de status van een kennisitem: active (telt mee bij zoeken), candidate of archived. Gebruik dit "
+                                + "alleen op verzoek van de gebruiker, bijvoorbeeld om een kandidaat te activeren.",
+                        schema(mapper, new String[]{"id", "status"},
+                                "id", "string", "Id van het kennisitem (zie search_knowledge)",
+                                "status", "string", "active, candidate of archived"),
+                        this::setKnowledgeStatus),
+                new McpTool("abort_run",
+                        "Breek een run af die niet meer doorgaat. Dit is niet terug te draaien; doe het alleen op verzoek "
+                                + "van de gebruiker, bijvoorbeeld nadat een fase is geëscaleerd.",
+                        schema(mapper, new String[]{"runId"}, "runId", "string", "Id van de run"),
+                        this::abortRun),
                 new McpTool("list_projects",
                         "Toon alle projecten in het brein met hun repositories.",
                         schema(mapper, new String[]{}),
@@ -256,7 +268,7 @@ public class HivebrainTools {
         StringBuilder sb = new StringBuilder();
         for (SearchHit hit : hits) {
             KnowledgeItem item = hit.item();
-            sb.append("- ").append(item.title()).append(" [").append(item.type()).append(", ").append(item.status())
+            sb.append("- ").append(item.title()).append(" (id ").append(item.id()).append(") [").append(item.type()).append(", ").append(item.status())
                     .append("]: ").append(item.content().strip()).append('\n');
         }
         return sb.toString();
@@ -269,6 +281,16 @@ public class HivebrainTools {
                 global ? Scope.GLOBAL : Scope.PROJECT, optional(args, "phase"), required(args, "type"),
                 required(args, "title"), required(args, "content"), null));
         return "Kennis vastgelegd als " + item.status() + " (id " + item.id() + ").";
+    }
+
+    private String setKnowledgeStatus(JsonNode args) {
+        KnowledgeItem item = knowledge.setStatus(uuid(required(args, "id")), required(args, "status"));
+        return "Kennis \"" + item.title() + "\" heeft nu status " + item.status() + ".";
+    }
+
+    private String abortRun(JsonNode args) {
+        Run run = runs.finish(uuid(required(args, "runId")), RunStatus.ABORTED);
+        return "Run \"" + run.title() + "\" is afgebroken.";
     }
 
     private String listProjects() {
