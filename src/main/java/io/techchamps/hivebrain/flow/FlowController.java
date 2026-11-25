@@ -1,6 +1,9 @@
 package io.techchamps.hivebrain.flow;
 
 import io.techchamps.hivebrain.project.ProjectService;
+import io.techchamps.hivebrain.run.ArtifactService;
+import io.techchamps.hivebrain.run.RunModels.Artifact;
+import io.techchamps.hivebrain.run.RunModels.ArtifactSummary;
 import io.techchamps.hivebrain.run.RunModels.Run;
 import io.techchamps.hivebrain.run.RunModels.RunDetail;
 import io.techchamps.hivebrain.run.RunService;
@@ -8,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -26,8 +30,10 @@ public class FlowController {
     private final RunService runs;
     private final ProjectService projects;
     private final IdeOpener ide;
+    private final ArtifactService artifacts;
 
-    public FlowController(FlowBus bus, RunService runs, ProjectService projects, IdeOpener ide) {
+    public FlowController(FlowBus bus, RunService runs, ProjectService projects, IdeOpener ide, ArtifactService artifacts) {
+        this.artifacts = artifacts;
         this.bus = bus;
         this.runs = runs;
         this.projects = projects;
@@ -43,6 +49,18 @@ public class FlowController {
     @GetMapping("/api/flow/state")
     public List<Map<String, Object>> state() {
         return runs.list(null, null, null, RUNS).stream().map(this::describe).toList();
+    }
+
+    /** De artefacten van een run (ontwerp, mutation-rapport), zonder inhoud. */
+    @GetMapping("/api/flow/runs/{runId}/artifacts")
+    public List<ArtifactSummary> artifactsOf(@PathVariable java.util.UUID runId) {
+        return artifacts.list(runId, null);
+    }
+
+    /** Eén artefact met inhoud, om in de flow te openen. */
+    @GetMapping("/api/flow/artifacts/{id}")
+    public Artifact artifact(@PathVariable java.util.UUID id) {
+        return artifacts.get(id);
     }
 
     @GetMapping(value = "/api/flow/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -74,6 +92,7 @@ public class FlowController {
                 "run", run,
                 "steps", detail.steps(),
                 "events", detail.events(),
-                "totals", detail.totals());
+                "totals", detail.totals(),
+                "artifacts", artifacts.list(run.id(), null));
     }
 }

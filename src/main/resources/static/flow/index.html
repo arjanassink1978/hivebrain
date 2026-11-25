@@ -72,6 +72,17 @@
   .bubble .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; margin-top: 4px; max-height: 92px; overflow: hidden; }
   .bubble.open .body { max-height: 420px; overflow: auto; }
   .bubble .via { color: var(--cyan); font-size: 11px; margin-top: 4px; }
+  .chip.link { cursor: pointer; color: var(--blue); text-decoration: underline; }
+  #modal { position: fixed; inset: 0; background: rgba(5,8,14,.78); display: none; z-index: 10; padding: 4vh 4vw; }
+  #modal.show { display: block; }
+  #modal .sheet { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; max-width: 980px; margin: 0 auto; max-height: 92vh; display: flex; flex-direction: column; }
+  #modal header { padding: 12px 16px; display: flex; gap: 12px; align-items: center; }
+  #modal header b { flex: 1; } #modal header button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  #modal .doc { padding: 4px 22px 20px; overflow: auto; font-size: 13.5px; line-height: 1.55; }
+  .doc h1 { font-size: 20px; } .doc h2 { font-size: 16px; margin-top: 22px; } .doc h3 { font-size: 14px; }
+  .doc code { background: #20293f; padding: 1px 5px; border-radius: 4px; font: 12px ui-monospace, Menlo, monospace; }
+  .doc pre { background: #0d121d; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; overflow: auto; font: 12px/1.5 ui-monospace, Menlo, monospace; }
+  .doc .li { padding-left: 16px; text-indent: -12px; } .doc .row { font: 12px ui-monospace, Menlo, monospace; white-space: pre-wrap; border-bottom: 1px solid #1d2438; padding: 2px 0; }
   .chip { display: inline-block; padding: 2px 8px; border-radius: 6px; background: #20293f; font: 600 11px ui-monospace, Menlo, monospace; margin: 0 6px 4px 0; }
   .chip.ok { color: var(--green); } .chip.bad { color: var(--red); } .chip.warn { color: var(--amber); }
   .resphase { border-top: 1px solid #1d2438; padding: 8px 0; }
@@ -131,6 +142,7 @@
   </section>
 </main>
 <div id="toast"></div>
+<div id="modal"><div class="sheet"><header><b id="modal-title"></b><button id="modal-close">sluiten (Esc)</button></header><div class="doc" id="modal-body"></div></div></div>
 <script>
 const PHASES = ['DESIGN', 'CODE', 'UNIT', 'COMPONENT', 'API_FLOW', 'MUTATION'];
 const FILE_TOOLS = new Set(['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
@@ -180,6 +192,7 @@ function ingestState(list) {
   for (const item of list) {
     const r = runState(item.run.id);
     r.title = item.run.title; r.project = item.project; r.branch = item.run.branch; r.status = item.run.status;
+    r.artifacts = item.artifacts || [];
     for (const s of item.steps) applyStep(r, s);
     for (const e of item.events) {
       applyEvent(r, { id: e.id, stepId: e.stepId, type: e.type, payload: e.payload, in: e.inputTokens, out: e.outputTokens,
@@ -236,6 +249,7 @@ function applyEvent(r, ev, live) {
     }
     const gate = pl.gateOutcome && pl.gateOutcome.summary ? ' · ' + first(pl.gateOutcome.summary) : '';
     if (p && pl.gateOutcome) p.gate = pl.gateOutcome;
+    if (live && ['step.waiting_for_approval', 'step.failed', 'step.approved'].includes(t)) refreshArtifacts(r);
     const gateFull = pl.gateOutcome && pl.gateOutcome.summary ? pl.gateOutcome.summary : '';
     pushLog(r, { at: ev.at, phase: p ? p.name : null, kind: 'step', stepType: t, appr: pl.approval || null, gateSummary: pl.gateOutcome && pl.gateOutcome.summary || '', full: gateFull.includes('\n') ? gateFull : '', comment: pl.approval && pl.approval.comment || pl.comment || '', text: (p ? p.name + ' ' : '') + t.replace('step.', '') + (pl.attempt ? ' (poging ' + pl.attempt + ')' : '') + gate });
   }
@@ -550,6 +564,51 @@ function textDetail(parts) {
   return box;
 }
 
+/* ================= artefacten openen ================= */
+async function refreshArtifacts(r) {
+  try { r.artifacts = await (await fetch('/api/flow/runs/' + r.id + '/artifacts')).json(); resKey = ''; if (r.id === selected) renderResults(r); } catch (e) { /* volgende gebeurtenis probeert het opnieuw */ }
+}
+function inline(parent, text) {
+  text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).forEach(part => {
+    if (!part) return;
+    let el;
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 1) { el = document.createElement('code'); el.textContent = part.slice(1, -1); }
+    else if (part.startsWith('**') && part.endsWith('**') && part.length > 4) { el = document.createElement('b'); el.textContent = part.slice(2, -2); }
+    else el = document.createTextNode(part);
+    parent.append(el);
+  });
+}
+function renderMarkdown(box, md) {
+  box.replaceChildren();
+  let fence = null;
+  for (const line of String(md).split('\n')) {
+    if (line.startsWith('```')) {
+      if (fence) { box.append(fence); fence = null; } else { fence = document.createElement('pre'); fence.textContent = ''; }
+      continue;
+    }
+    if (fence) { fence.textContent += line + '\n'; continue; }
+    const h = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (h) { const el = document.createElement('h' + h[1].length); inline(el, h[2]); box.append(el); continue; }
+    if (/^\|[\s:|-]+\|?$/.test(line)) continue;                               // scheidingsregel van een tabel
+    if (line.startsWith('|')) { const el = document.createElement('div'); el.className = 'row'; el.textContent = line.replace(/^\||\|$/g, '').split('|').map(c => c.trim()).join('   |   '); box.append(el); continue; }
+    if (/^\s*([-*]|\d+\.)\s+/.test(line)) { const el = document.createElement('div'); el.className = 'li'; inline(el, '• ' + line.replace(/^\s*([-*]|\d+\.)\s+/, '')); box.append(el); continue; }
+    if (!line.trim()) { box.append(document.createElement('br')); continue; }
+    const el = document.createElement('div'); inline(el, line); box.append(el);
+  }
+  if (fence) box.append(fence);
+}
+async function openArtifact(a) {
+  $('modal-title').textContent = a.name + ' · versie ' + a.version + ' · ' + a.phase;
+  $('modal-body').textContent = 'Laden...'; $('modal').classList.add('show');
+  try {
+    const art = await (await fetch('/api/flow/artifacts/' + a.id)).json();
+    renderMarkdown($('modal-body'), art.content);
+  } catch (e) { $('modal-body').textContent = 'Openen mislukt: ' + e.message; }
+}
+$('modal-close').onclick = () => $('modal').classList.remove('show');
+$('modal').onclick = e => { if (e.target === $('modal')) $('modal').classList.remove('show'); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('modal').classList.remove('show'); });
+
 /* ================= communicatie en resultaten ================= */
 const agentOf = (r, phase) => (r.phases[phase] && r.phases[phase].agent) || (phase || '').toLowerCase() + '-agent';
 let commsKey = '';
@@ -599,7 +658,7 @@ let resKey = '';
 function renderResults(r) {
   const box = $('results');
   if (!r) { box.replaceChildren(); return; }
-  const key = r.id + '|' + PHASES.map(n => { const p = r.phases[n], x = r.results && r.results[n]; return (p.status || '') + (p.gate ? JSON.stringify(p.gate).length : 0) + (x ? x.fileCount + ':' + x.testCount : ''); }).join(',') + '|' + expanded.size;
+  const key = r.id + '|' + PHASES.map(n => { const p = r.phases[n], x = r.results && r.results[n]; return (p.status || '') + (p.gate ? JSON.stringify(p.gate).length : 0) + (x ? x.fileCount + ':' + x.testCount : ''); }).join(',') + '|' + expanded.size + '|' + (r.artifacts || []).length;
   if (key === resKey) return;
   resKey = key;
   box.replaceChildren();
@@ -609,6 +668,10 @@ function renderResults(r) {
     const sec = document.createElement('div'); sec.className = 'resphase';
     const h = document.createElement('h3'); h.textContent = n.replace('_', ' ') + (p.agent ? ' · ' + p.agent : '') + (p.attempt ? ' · poging ' + p.attempt : ''); sec.append(h);
     const chip = (text, cls) => { const c = document.createElement('span'); c.className = 'chip ' + (cls || ''); c.textContent = text; sec.append(c); };
+    for (const a of (r.artifacts || []).filter(a => a.phase === n)) {
+      const c = document.createElement('span'); c.className = 'chip link'; c.textContent = a.name + ' v' + a.version; c.title = 'openen';
+      c.onclick = () => openArtifact(a); sec.append(c);
+    }
     if (g.summary) chip(first(g.summary), g.passed ? 'ok' : 'bad');
     if (g.mutationScore != null) chip('mutation score ' + Number(g.mutationScore).toFixed(1) + '% (drempel ' + g.threshold + '%)', g.mutationScore >= g.threshold ? 'ok' : 'warn');
     if (g.survivors != null) chip(g.survivors + ' overlevende mutanten', g.survivors ? 'warn' : 'ok');
@@ -772,6 +835,10 @@ function renderRows() {
       const td = document.createElement('td');
       if (i === 2) { const s = document.createElement('span'); s.className = 'pill ' + (p.status || ''); s.textContent = p.status ? p.status.replace('WAITING_FOR_APPROVAL', 'WACHT') : 'open'; td.append(s); }
       else td.textContent = c;
+      if (i === 0) for (const a of (r.artifacts || []).filter(a => a.phase === name)) {
+        const l = document.createElement('span'); l.className = 'open'; l.textContent = ' ' + a.name; l.style.textDecoration = 'underline';
+        l.onclick = ev => { ev.stopPropagation(); openArtifact(a); }; td.append(l);
+      }
       tr.append(td);
     });
     tr.onclick = () => { selectedPhase = selectedPhase === name ? null : name; renderLog(true); renderRows(); };
